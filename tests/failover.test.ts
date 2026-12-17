@@ -15,6 +15,21 @@ describe("isLimitNotice", () => {
       "You've reached your Fable limit.",
       "You've hit your Fable limit · resets Nov 3, 1am",
       "Claude AI usage limit reached|1791754200",
+      "You've hit your session limit · resets 11:30pm · progress saved",
+      "You've hit your fast limit",
+      "You've hit your monthly spend limit.",
+      "You've hit your monthly spend limit · your weekly limit resets Nov 15, 5:30pm",
+      "You've hit your monthly limit — raise it below",
+      "You've hit your channel's monthly spend limit.",
+      "You've hit your team's shared budget. Switch to another model to continue.",
+      "You've reached your Fable limit. Switch to another model to continue.",
+      "You've reached your Fable limit. Switch to another model, or manage usage credits at https://x.io, to continue.",
+      "You've reached your Fable limit. /model to switch models.",
+      "You've hit your monthly spend limit. Run /usage-credits to raise it and keep using Fable.",
+      "You're out of extra usage",
+      "You're out of usage credits. Run /usage-credits to keep using Opus or /model to switch models.",
+      "Your org is out of usage · add funds to continue",
+      "Your org is out of usage · contact your admin",
     ]) {
       assert.ok(isLimitNotice(text), text);
     }
@@ -25,6 +40,10 @@ describe("isLimitNotice", () => {
       "I added a check so that when you've hit your limit the UI says so.",
       "Rate limits are 50 requests per minute.",
       `You've hit your session limit ${"x".repeat(400)}`,
+      "You've hit your API rate limit, so I'll back off and retry in a minute.",
+      "You've reached your free tier limit for this API; the next call will fail.",
+      "You've hit your GitHub API rate limit. I'll wait an hour and try again.",
+      "You've hit your API rate limit. I'll wait a minute and retry.",
     ]) {
       assert.ok(!isLimitNotice(text), text);
     }

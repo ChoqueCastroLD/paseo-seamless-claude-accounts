@@ -3,9 +3,10 @@ import { switchRow, type Preferences, type SwitchRow } from "../shared/contracts
 import type { AccountService } from "./service.ts";
 
 // "You've hit your session limit · resets 11:30pm". Anchored and short so replies that merely
-// discuss limits never match.
+// discuss limits never match: after "limit" a notice ends, goes on with "·", "|", "—" or "(", or
+// tells how to carry on ("Switch to another model", "/model", "Run /usage-credits").
 const LIMIT_NOTICE =
-  /^\s*(?:you'?ve|you have) (?:hit|reached) your (?:[\w-]+ )?limit\b|^\s*(?:claude ai )?usage limit reached\b/i;
+  /^\s*(?:you'?ve|you have) (?:hit|reached) your (?:[\w'-]+ ){0,3}limit(?:\.?\s*(?:$|[·|—(])|\.\s+(?:switch to another model|\/model\b|run \/usage-credits))|^\s*you'?ve hit your team'?s shared budget\b|^\s*(?:claude ai )?usage limit reached\b|^\s*you'?re out of (?:extra usage|usage credits)\b|^\s*your org is out of usage\b/i;
 const NOTICE_MAX_LENGTH = 300;
 
 // Chats hitting the limit within this window follow the switch already made.
