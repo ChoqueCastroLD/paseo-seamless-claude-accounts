@@ -1,6 +1,7 @@
 import { basename, dirname, join } from "node:path";
 import type { Account, ErrorCode, HistoryEntry, SwitchReason } from "../shared/contracts.ts";
 import { slug } from "../shared/names.ts";
+import { routeOf } from "../shared/routes.ts";
 import { peak, settle } from "../shared/usage.ts";
 import { LoginError, LoginFlow } from "./login.ts";
 import {
@@ -58,6 +59,7 @@ export function cacheFile(home: string): string {
 }
 
 export interface AgentSummary {
+  metadata?: Record<string, unknown> | null;
   id: string;
   provider: string;
   workspaceId?: string | null;
@@ -228,7 +230,7 @@ export class AccountService {
         account.exhaustedUntil === null &&
         (below === undefined
           ? (peak(account.usage) ?? 0) < 100
-          : account.usage !== null && crossed(account.usage, below) === null),
+          : account.usage !== null && peak(account.usage) !== null && crossed(account.usage, below) === null),
     }));
   }
 
@@ -486,7 +488,7 @@ export class AccountService {
   async adoptable(agents: AgentSummary[]): Promise<string[]> {
     const { opened, projectOf } = await this.rules.read();
     return agents
-      .filter((agent) => agent.provider === "claude" && agent.archivedAt == null)
+      .filter((agent) => routeOf(agent) === "claude" && agent.archivedAt == null)
       .filter((agent) => agent.workspaceId != null && projectOf[agent.workspaceId] !== undefined)
       .filter((agent) => agent.status === "idle" && (agent.pendingPermissions?.length ?? 0) === 0)
       .filter((agent) => opened[agent.id] === undefined)

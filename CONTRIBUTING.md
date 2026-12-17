@@ -5,7 +5,7 @@ Thanks for helping. Bug reports, fixes and features are all welcome.
 ## Getting started
 
 ```sh
-git clone https://github.com/ChoqueCastroLD/paseo-seamless-claude-accounts.git
+git clone --branch multi-provider https://github.com/rounakdatta/paseo-seamless-claude-accounts.git
 cd paseo-seamless-claude-accounts
 npm install
 npm run check   # typecheck, lint, format check and tests
@@ -17,7 +17,7 @@ edit. `paseo plugin logs seamless-claude-accounts` shows the daemon side output.
 
 ## Guidelines
 
-- Keep the switch seamless: no change may restart, reload or copy a chat.
+- Keep Claude subscription rotation on live links. Billing changes may reopen only the chosen idle chat. Use the native provider handoff for cross-provider moves.
 - Never write a credential file without `writeAtomic`, and never log or return a token.
 - Daemon code lives in `server/`, app code in `client/`, and contracts shared by both in
   `shared/`. Shared code imports neither Node nor React Native.

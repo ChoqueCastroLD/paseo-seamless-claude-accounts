@@ -71,11 +71,13 @@ describe("parsing", () => {
   it("finds the live login under CLAUDE_CONFIG_DIR when it is set", () => {
     assert.deepEqual(pathsFor("/h"), {
       home: "/h",
+      codex: "/h/.codex",
       live: "/h/.claude",
       liveSettings: "/h/.claude.json",
       data: "/h/.local/share/seamless-claude-accounts",
     });
-    const custom = pathsFor("/h", { CLAUDE_CONFIG_DIR: "/srv/claude" });
+    const custom = pathsFor("/h", { CLAUDE_CONFIG_DIR: "/srv/claude", CODEX_HOME: "/srv/codex" });
+    assert.equal(custom.codex, "/srv/codex");
     assert.equal(custom.live, "/srv/claude");
     assert.equal(custom.liveSettings, "/srv/claude/.claude.json");
   });
@@ -218,8 +220,7 @@ describe("Store", () => {
     await f.store.install("work");
     const onWork = await readJson(file);
     assert.equal(onWork.claudeAiOauth.accessToken, "at-w@x.io");
-    const { claudeAiOauth: _, ...kept } = onWork;
-    assert.deepEqual(kept, extras);
+    assert.deepEqual({ ...onWork, claudeAiOauth: undefined }, { ...extras, claudeAiOauth: undefined });
 
     // An MCP login made while on work stays with the dir when it switches back.
     onWork.mcpOAuth["zomato|2"] = { accessToken: "z" };

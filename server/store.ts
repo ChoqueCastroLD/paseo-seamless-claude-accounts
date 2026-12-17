@@ -18,6 +18,7 @@ import { PROFILE_NAME, slug } from "../shared/names.ts";
 
 export interface StorePaths {
   home: string;
+  codex: string;
   live: string;
   liveSettings: string;
   data: string;
@@ -28,6 +29,7 @@ export function pathsFor(home: string, env: Record<string, string | undefined> =
   const live = custom === undefined || custom === "" ? join(home, ".claude") : custom;
   return {
     home,
+    codex: env.CODEX_HOME || join(home, ".codex"),
     live,
     liveSettings: live === join(home, ".claude") ? join(home, ".claude.json") : join(live, ".claude.json"),
     data: join(home, ".local", "share", "seamless-claude-accounts"),

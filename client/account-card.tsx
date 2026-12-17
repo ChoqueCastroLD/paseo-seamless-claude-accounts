@@ -1,6 +1,7 @@
 import { Icon, Modal } from "@getpaseo/plugin/client/react-native";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { creditAmounts, type ExtraUsage } from "../shared/credits";
 import type { Account } from "../shared/contracts";
 import { noSessionLimit } from "../shared/usage";
 import type { Strings } from "./i18n";
@@ -19,8 +20,8 @@ interface MeterProps {
   text: Strings;
 }
 
-function Meter({ label, reading, unlimited = false, now, s, text }: MeterProps) {
-  const percent = reading === null ? null : Math.round(reading.percent);
+export function Meter({ label, reading, unlimited = false, now, s, text }: MeterProps) {
+  const percent = reading === null ? null : reading.percent;
   const empty = unlimited ? text.t("noLimit") : text.t("noReading");
   return (
     <View
@@ -28,7 +29,9 @@ function Meter({ label, reading, unlimited = false, now, s, text }: MeterProps) 
       accessible
       accessibilityRole="progressbar"
       accessibilityLabel={label}
-      accessibilityValue={percent === null ? { text: empty } : { min: 0, max: 100, now: percent }}
+      accessibilityValue={
+        percent === null ? { text: empty } : { min: 0, max: 100, now: Math.min(100, percent), text: `${percent}%` }
+      }
     >
       <View style={s.meterHead}>
         <Text style={s.meterLabel}>{label}</Text>
@@ -39,7 +42,7 @@ function Meter({ label, reading, unlimited = false, now, s, text }: MeterProps) 
           style={[
             s.bar,
             {
-              width: `${percent ?? 0}%`,
+              width: `${Math.min(100, percent ?? 0)}%`,
               backgroundColor: percent === null ? s.colors.surface2 : meterColor(s.colors, percent),
             },
           ]}
@@ -48,6 +51,30 @@ function Meter({ label, reading, unlimited = false, now, s, text }: MeterProps) 
       {reading?.resetsAt ? (
         <Text style={s.small}>{text.t("resetsIn", { time: text.relative(reading.resetsAt, now) })}</Text>
       ) : null}
+    </View>
+  );
+}
+
+export function ExtraMeter({ extra, s, text, now }: { extra: ExtraUsage; s: Styles; text: Strings; now: number }) {
+  const { used, limit, left } = creditAmounts(extra);
+  const label = text.t("monthlyExtra");
+  const amounts = [
+    used !== null && text.t("spent", { amount: used }),
+    limit !== null && text.t("cap", { amount: limit }),
+    left !== null && text.t("left", { amount: left }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const status = extra.enabled === false ? text.t("disabled") : extra.stopped ? text.t("capReached") : null;
+  return (
+    <View style={{ gap: 5 }}>
+      {extra.percent !== null ? (
+        <Meter label={label} reading={{ percent: extra.percent, resetsAt: null }} now={now} s={s} text={text} />
+      ) : (
+        <Text style={s.meterLabel}>{label}</Text>
+      )}
+      {amounts ? <Text style={[s.muted, { fontVariant: ["tabular-nums"] }]}>{amounts}</Text> : null}
+      {status ? <Text style={s.small}>{status}</Text> : null}
     </View>
   );
 }
@@ -138,8 +165,10 @@ export function AccountCard({ account, count, nameOf, busy, now, s, text, action
   const scope = account.everywhere
     ? text.t("scopeAll")
     : text.t("scopeOnly", { projects: names(account.allowed) || "–" });
-  const staleSince =
-    account.usage !== null && now - Date.parse(account.usage.fetchedAt) > STALE_MS ? account.usage.fetchedAt : null;
+  const readingAt =
+    account.usage && (account.usage.extra || now - Date.parse(account.usage.fetchedAt) > STALE_MS)
+      ? account.usage.fetchedAt
+      : null;
 
   const sheet: SheetAction[] = [
     ...(account.priority > 1
@@ -254,6 +283,9 @@ export function AccountCard({ account, count, nameOf, busy, now, s, text, action
         </View>
       )}
 
+      {account.usage?.extra && account.status !== "no-login" ? (
+        <ExtraMeter extra={account.usage.extra} s={s} now={now} text={text} />
+      ) : null}
       {account.status === "no-login" ? <Text style={s.warning}>{text.t("statusNoLogin")}</Text> : null}
       {account.status === "relogin" ? <Text style={s.danger}>{text.t("statusRelogin")}</Text> : null}
       {account.exhaustedUntil !== null ? (
@@ -264,8 +296,8 @@ export function AccountCard({ account, count, nameOf, busy, now, s, text, action
           {text.t("loginExpiresSoon", { time: text.relative(account.loginExpiresAt, now) })}
         </Text>
       ) : null}
-      {staleSince !== null ? (
-        <Text style={s.small}>{text.t("readingAge", { time: text.relative(staleSince, now) })}</Text>
+      {readingAt !== null ? (
+        <Text style={s.small}>{text.t("readingAge", { time: text.relative(readingAt, now) })}</Text>
       ) : null}
 
       {s.compact && primary !== null ? <View style={s.row}>{primary}</View> : null}

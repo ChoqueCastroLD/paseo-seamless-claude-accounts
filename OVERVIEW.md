@@ -1,10 +1,27 @@
-# Seamless Claude Accounts
+# Seamless Accounts
 
-Switch the Claude Code account behind every open chat in one click, without restarting any of
-them. When a chat hits its usage limit, the plugin can move to another account and resume the
-chat for you.
+Choose **Claude · Plan** or **Codex · Plan** above the message box to change the provider
+or billing for this chat. You can also type `/route claude`, `/route codex`,
+`/route claude-key` or `/route codex-key`. Wait for the chat and queue to finish first.
 
-## How it works
+Changing billing reopens the same session without sending a prompt. Changing providers
+sends a continuation request and recent history to the new provider. The agent can read
+earlier messages and tool results from the same chat. The plugin remembers each provider's
+last model and reasoning setting. Cross-provider failover requires explicit opt-in and
+only targets subscriptions.
+
+## API keys and usage
+
+Run `node scripts/add-key.ts claude` or `node scripts/add-key.ts codex` in a private
+terminal in the plugin checkout on your daemon. Enter your key at the hidden prompt.
+Refresh **Accounts** to verify local setup. In a new chat you can select the key from
+the model controls before sending your first message. Using a key incurs separate charges.
+
+The Claude cards include monthly extra usage, cap and remaining amount when available.
+The Codex card uses Paseo's native report for plan windows and credit balances.
+For API charges, see the provider's billing dashboard.
+
+## Claude subscription profiles
 
 Each account is a `~/.claude-<name>` profile directory, the kind `CLAUDE_CONFIG_DIR=... claude
 login` creates. Claude chats in a workspace open through a link to their account's config dir,
@@ -31,8 +48,8 @@ read their config dir through a link that the plugin repoints.
 
 ## Setup
 
-Requires Paseo 0.12 or later on a Linux daemon, with Claude Code signed in to a Claude
-subscription. On macOS it works only when Claude Code keeps its login in the credential file
+Requires Paseo 0.21.5 with local TCP access and your chosen CLIs on the daemon.
+Sign in normally for subscription access. On macOS it works only when Claude Code keeps its login in the credential file
 rather than the Keychain. Existing `~/.claude-*` profiles are found automatically. To add an
 account, use **Add account** on the plugin screen: the daemon runs `claude auth login`, you open
 the link it gives and paste the code back.
@@ -54,8 +71,10 @@ the link it gives and paste the code back.
 
 ## Data and permissions
 
-Tokens are stored on the daemon machine and sent only to Anthropic, to authenticate usage and
-profile requests; the app only receives addresses, plan names and percentages.
+Claude OAuth usage and profile requests go to Anthropic. The app receives account labels,
+usage and key availability. Each CLI uses an isolated profile for API billing, stored under
+`~/.local/share/seamless-claude-accounts/keys` and linked to its existing transcripts.
+The plugin uses the host's local credential for native Codex usage and provider switching.
 The plugin reads and writes `~/.claude/.credentials.json`, `~/.claude.json`, the `~/.claude-*`
 profiles and its own directory `~/.local/share/seamless-claude-accounts`, all with owner-only
 permissions. Usage, and whose a login is when its token changes, are read from

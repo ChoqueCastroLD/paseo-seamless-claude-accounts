@@ -1,3 +1,4 @@
+import { parseExtra, type ExtraUsage } from "../shared/credits.ts";
 import { execFile } from "node:child_process";
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -24,6 +25,7 @@ export interface Usage {
   week: UsageWindow | null;
   // Weekly allowances of single models, on top of the weekly one.
   models: ModelWindow[];
+  extra?: ExtraUsage;
   fetchedAt: string;
 }
 
@@ -38,7 +40,8 @@ export function parseUsage(body: unknown, now: number): Usage | null {
   const row = (kind: string) => rows.find((candidate) => candidate.kind === kind && candidate.scope == null);
   const fiveHour = parseWindow(record.five_hour) ?? (record.five_hour === undefined ? parseRow(row("session")) : null);
   const week = parseWindow(record.seven_day) ?? (record.seven_day === undefined ? parseRow(row("weekly_all")) : null);
-  if (fiveHour === null && week === null) return null;
+  const extra = parseExtra(record.extra_usage);
+  if (fiveHour === null && week === null && !extra) return null;
 
   const models: ModelWindow[] = [];
   for (const candidate of rows) {
@@ -52,7 +55,7 @@ export function parseUsage(body: unknown, now: number): Usage | null {
     const window = parseWindow(record[field]);
     if (window !== null && !models.some((known) => known.model === model)) models.push({ model, ...window });
   }
-  return { fiveHour, week, models, fetchedAt: new Date(now).toISOString() };
+  return { fiveHour, week, models, ...(extra && { extra }), fetchedAt: new Date(now).toISOString() };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -72,7 +75,7 @@ function parseRow(row: Record<string, unknown> | undefined): UsageWindow | null 
 function parseWindow(value: unknown): UsageWindow | null {
   if (!isRecord(value)) return null;
   const { utilization, resets_at: resetsAt } = value;
-  const percent = typeof utilization === "string" ? Number(utilization) : utilization;
+  const percent = typeof utilization === "string" && utilization.trim() !== "" ? Number(utilization) : utilization;
   if (typeof percent !== "number" || !Number.isFinite(percent)) return null;
   return {
     percent: Math.max(0, Math.min(100, percent)),
@@ -175,6 +178,7 @@ export class UsageReader {
     const signal = controller.signal;
     try {
       const response = await this.#fetch(ENDPOINT, {
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${login.accessToken}`,
           "anthropic-beta": "oauth-2025-04-20",
@@ -243,6 +247,7 @@ export class IdentityReader {
     const timer = setTimeout(() => controller.abort(), PROFILE_TIMEOUT_MS);
     try {
       const response = await this.#fetch(PROFILE_ENDPOINT, {
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${accessToken}`,
           Accept: "application/json",

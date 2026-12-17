@@ -6,12 +6,14 @@ import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   listAccounts,
+  backends,
   preferences,
   reorderAccounts,
   switchAccount,
   type Account,
   type HistoryEntry,
 } from "../shared/contracts";
+import { MoreAccounts } from "./route-picker";
 import { AccountCard } from "./account-card";
 import { useNow } from "./clock";
 import { LoginDialog, RemoveDialog, RenameDialog, WhereDialog } from "./dialogs";
@@ -59,6 +61,9 @@ function AutoSwitchSummary({ s, text, onPress }: { s: Styles; text: Strings; onP
         <Icon name="ChevronRight" size={16} color={s.colors.foregroundMuted} />
       </View>
       {summary === null ? null : <Text style={s.muted}>{summary}</Text>}
+      {prefs.autoSwitch && prefs.autoContinue && prefs.crossProvider ? (
+        <Text style={s.muted}>{text.t("crossHelp")}</Text>
+      ) : null}
     </Pressable>
   );
 }
@@ -126,6 +131,7 @@ export function AccountsScreen({
   const toast = useToast();
   const client = useQueryClient();
   const list = useRpc(listAccounts);
+  const readBackends = useRpc(backends);
   const switchTo = useRpc(switchAccount);
   const reorder = useRpc(reorderAccounts);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -136,7 +142,12 @@ export function AccountsScreen({
     refetchInterval: POLL_MS,
   });
   const refresh = useMutation({
-    mutationFn: () => list({ refresh: true }),
+    mutationFn: async () => {
+      const [accounts, other] = await Promise.all([list({ refresh: true }), readBackends({ refresh: true })]);
+      client.setQueryData(["seamless-claude-accounts", "backends"], other);
+      client.setQueryData(["seamless-claude-accounts", "keys"], other.keys);
+      return accounts;
+    },
     onSuccess: (data) => client.setQueryData(ACCOUNTS_QUERY, data),
     onError: (error: unknown) => toast.error(text.error("io", String(error))),
   });
@@ -227,6 +238,7 @@ export function AccountsScreen({
         {accounts.length > 1 ? <Text style={s.muted}>{text.t("orderHint")}</Text> : null}
       </View>
 
+      <Text style={s.sectionTitle}>Claude Code</Text>
       <AutoSwitchSummary s={s} text={text} onPress={() => openSettings(SETTINGS_ID)} />
 
       {query.isLoading ? <Text style={s.muted}>{text.t("loading")}</Text> : null}
@@ -254,6 +266,7 @@ export function AccountsScreen({
         />
       ))}
 
+      <MoreAccounts s={s} text={text} now={now} />
       <History entries={query.data?.history ?? []} nameOf={nameOf} now={now} s={s} text={text} />
 
       {query.data === undefined ? null : (

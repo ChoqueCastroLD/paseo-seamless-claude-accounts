@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased on the multi-provider branch
+
+- Add monthly extra usage amounts to Claude cards and a native Codex usage card.
+- Choose a provider and billing source per chat. Support private API profiles for both CLIs.
+- Use Paseo's provider handoff, with per-provider model recall and a tool for reading earlier turns.
+- Preserve Claude profile rotation and add opt-in subscription fallback across providers.
+- Require Paseo 0.21.5 and switch to its current agent lifecycle hooks.
+
 ## [1.7.0] - 2026-10-31
 
 ### Added

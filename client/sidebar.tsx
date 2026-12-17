@@ -38,10 +38,10 @@ export function AccountsItem({ currentScreen, openScreen, theme }: PluginSidebar
       trailing={
         used === null ? undefined : (
           <Text
-            accessibilityLabel={`${label} ${Math.round(used)}%`}
+            accessibilityLabel={`${label} ${Math.floor(used)}%`}
             style={{ color: meterColor(theme.colors, used), fontSize: 11, fontWeight: "600" }}
           >
-            {Math.round(used)}%
+            {Math.floor(used)}%
           </Text>
         )
       }
