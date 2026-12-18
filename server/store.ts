@@ -18,6 +18,7 @@ import { PROFILE_NAME, slug } from "../shared/names.ts";
 
 export interface StorePaths {
   home: string;
+  codex: string;
   live: string;
   liveSettings: string;
   data: string;
@@ -28,6 +29,7 @@ export function pathsFor(home: string, env: Record<string, string | undefined> =
   const live = custom === undefined || custom === "" ? join(home, ".claude") : custom;
   return {
     home,
+    codex: env.CODEX_HOME || join(home, ".codex"),
     live,
     liveSettings: live === join(home, ".claude") ? join(home, ".claude.json") : join(live, ".claude.json"),
     data: join(home, ".local", "share", "seamless-claude-accounts"),
@@ -188,6 +190,27 @@ async function writeAccountBlock(path: string, block: unknown): Promise<void> {
   await writeAtomic(path, `${JSON.stringify(settings, null, 2)}\n`);
 }
 
+// A switch moves the Claude login and the device token its organization trusts. The rest of a
+// credential file belongs to the dir. MCP servers' OAuth logins rotate their refresh tokens, so a
+// copy in a second dir would break one of them. Client registrations and plugin secrets never
+// change, so a dir without them starts with the live dir's.
+const LOGIN_KEYS = ["claudeAiOauth", "trustedDeviceToken"];
+const FIXED_KEYS = ["mcpOAuthClientConfig", "pluginSecrets"];
+
+function pick(record: Record<string, unknown> | null, keys: string[]): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const key of keys) if (record?.[key] !== undefined) picked[key] = record[key];
+  return picked;
+}
+
+/** The credential file `path` should hold to carry the login in `raw`, which must hold one. */
+async function withLogin(path: string, raw: string, live: string): Promise<string> {
+  const own = Object.entries((await readJson(path)) ?? {}).filter(([key]) => !LOGIN_KEYS.includes(key));
+  const seed = path === live ? {} : pick(await readJson(live), FIXED_KEYS);
+  const login = pick(JSON.parse(raw) as Record<string, unknown>, LOGIN_KEYS);
+  return JSON.stringify({ ...seed, ...Object.fromEntries(own), ...login });
+}
+
 export function fingerprint(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -332,7 +355,10 @@ export class Store {
       const stored = raw === null ? null : parseLogin(raw);
       const live = parseLogin((await readText(join(seat.dir, ".credentials.json"))) ?? "");
       if (raw === null || stored === null || live === null) return;
-      if ((stored.expiresAt ?? 0) > (live.expiresAt ?? 0)) await writeAtomic(join(seat.dir, ".credentials.json"), raw);
+      const file = join(seat.dir, ".credentials.json");
+      if ((stored.expiresAt ?? 0) > (live.expiresAt ?? 0)) {
+        await writeAtomic(file, await withLogin(file, raw, this.liveCredentials));
+      }
     });
   }
 
@@ -411,8 +437,21 @@ export class Store {
     // A switch never leaves it naming another account, so it can be trusted here, including for an
     // account signed in by hand that has no profile yet.
     if (live.identity === null) return { owner: undefined, key: null, email: "" };
-    const byIdentity = profiles.find((profile) => profile.identity?.key === live.identity?.key);
-    return { owner: byIdentity, key: live.identity.key, email: live.identity.email };
+    const { key } = live.identity;
+    const byIdentity = profiles.find((profile) => profile.identity?.key === key);
+    // Between organizations of one person the block is all that tells them apart, and a switch cut
+    // short or a racing settings write can leave it naming the other one. It counts there only when
+    // the last owner recorded for this seat is the same profile.
+    const person = (other: string) => other.split("/")[0];
+    const sibling = profiles.some((profile) => {
+      const other = profile.identity?.key;
+      return other !== undefined && other !== key && person(other) === person(key);
+    });
+    if (sibling) {
+      const last = seat.id === DEFAULT_SEAT ? (await this.#lineage())?.owner : undefined;
+      if (byIdentity === undefined || last !== byIdentity.id) return { owner: undefined, key: null, email: "" };
+    }
+    return { owner: byIdentity, key, email: live.identity.email };
   }
 
   async #sync(seat: Seat, ownerId?: string | null): Promise<Profile | null> {
@@ -452,10 +491,19 @@ export class Store {
     }
     if (seat.id === DEFAULT_SEAT) {
       await this.#recordLineage(owner.id, login);
-      // Settings can name a previous account; show the one actually signed in. Only a different
-      // account counts, not a block that merely carries more or fewer fields for the same one.
-      const account = (identity: Identity | null) => identity?.key.split("/")[0] ?? null;
-      if (owner.identity !== null && account(live.identity) !== account(owner.identity)) {
+      // Settings can name a previous account, or the other organization of the same person; show
+      // the one actually signed in. A block that merely carries more or fewer fields for the same
+      // one does not count.
+      const differs = (shown: Identity | null, actual: Identity) => {
+        if (shown === null) return true;
+        const [user, organization = ""] = shown.key.split("/");
+        const [actualUser, actualOrganization = ""] = actual.key.split("/");
+        return (
+          user !== actualUser ||
+          (organization !== "" && actualOrganization !== "" && organization !== actualOrganization)
+        );
+      };
+      if (owner.identity !== null && differs(live.identity, owner.identity)) {
         const block = (await readJson(join(owner.dir, ".claude.json")))?.oauthAccount;
         if (block !== undefined) await writeAccountBlock(seat.settings, block);
       }
@@ -518,7 +566,8 @@ export class Store {
 
       const raw = await readText(join(profile.dir, ".credentials.json"));
       if (raw === null) throw new StoreError("no-login", `${id} has no stored login`);
-      if (parseLogin(raw) === null) throw new StoreError("invalid-login", `${id} holds no Claude login`);
+      const login = parseLogin(raw);
+      if (login === null) throw new StoreError("invalid-login", `${id} holds no Claude login`);
 
       if (lane) await this.#prepareLane(seat);
       else await mkdir(seat.dir, { recursive: true });
@@ -531,7 +580,11 @@ export class Store {
       const credentials = join(seat.dir, ".credentials.json");
       const previous = (await readJson(seat.settings))?.oauthAccount;
       const previousInside = (await readJson(join(seat.dir, ".claude.json")))?.oauthAccount;
-      await writeAtomic(credentials, raw);
+      // Recorded before the file changes, so a switch cut short never leaves the record naming the
+      // account that left while its successor's login is in place.
+      const previousLineage = lane ? null : await this.#lineage();
+      if (!lane) await this.#recordLineage(id, login);
+      await writeAtomic(credentials, await withLogin(credentials, raw, this.liveCredentials));
       // Without this Claude Code keeps showing the previous account's address.
       const block = (await readJson(join(profile.dir, ".claude.json")))?.oauthAccount;
       const inside = join(seat.dir, ".claude.json");
@@ -540,17 +593,28 @@ export class Store {
         await writeAccountBlock(seat.settings, block);
         if (insideIsOwn) await writeAccountBlock(inside, block);
       }
-      if ((await readText(credentials)) !== raw) {
-        // Claude Code renewed the old token mid-switch and its write won: the old account stays,
-        // so its account block goes back too and keeps naming the login actually there.
+      const now = parseLogin((await readText(credentials)) ?? "");
+      if (now?.refreshToken !== login.refreshToken) {
+        // A renewal replaced the login mid-switch. Claude Code saves one only over the token it
+        // renewed, so it is usually the incoming account's, read by a chat at once: the switch
+        // stands. Anthropic says whose it is.
+        const who = now === null ? null : await this.#whoIs(now.accessToken);
+        if (who !== null && who.key === profile.identity?.key) return { profile, changed: true, from };
+        // Otherwise the old account stays, so its account block goes back too.
         if (block !== undefined) {
           if (previous !== undefined) await writeAccountBlock(seat.settings, previous);
           if (insideIsOwn && previousInside !== undefined) await writeAccountBlock(inside, previousInside);
         }
+        // Its record goes back only when Anthropic confirms the login is the old account's; when
+        // nobody can tell, no record vouches for an owner until a sync can ask.
+        if (!lane && who !== null && previousLineage !== null && who.key === from?.identity?.key) {
+          await this.#writeLineage(previousLineage);
+        } else if (!lane) {
+          await rm(this.#lineageFile, { force: true });
+        }
         throw new StoreError("invalid-login", "the live login changed while switching; try again");
       }
-      const login = parseLogin(raw);
-      if (!lane && login !== null) await this.#recordLineage(id, login);
+      // Anything written beside the login since (an MCP login, say) leaves the switch in place.
       return { profile, changed: true, from };
     });
   }

@@ -1,9 +1,9 @@
 import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Text } from "react-native";
-import { listAccounts } from "../shared/contracts";
+import { listAccounts, preferences } from "../shared/contracts";
 import { useStrings } from "./i18n";
 import { ACCOUNTS_QUERY, POLL_MS, SCREEN_ID } from "./screen";
 import { meterColor } from "./styles";
@@ -23,7 +23,10 @@ export function AccountsItem({ currentScreen, openScreen, theme }: PluginSidebar
     queryFn: () => list({ refresh: false }),
     refetchInterval: POLL_MS,
   });
-  const active = query.data?.accounts.find((account) => account.active);
+  const mode = useSettings(preferences);
+  const mixed =
+    mode.status === "ready" && mode.values.autoSwitch && mode.values.autoContinue && mode.values.crossProvider;
+  const active = mixed ? undefined : query.data?.accounts.find((account) => account.active);
   // Without a 5-hour window, the weekly one is what runs out.
   const usage = active?.usage ?? null;
   const reading = usage?.fiveHour ?? usage?.week ?? null;
@@ -38,10 +41,10 @@ export function AccountsItem({ currentScreen, openScreen, theme }: PluginSidebar
       trailing={
         used === null ? undefined : (
           <Text
-            accessibilityLabel={`${label} ${Math.round(used)}%`}
+            accessibilityLabel={`${label} ${Math.floor(used)}%`}
             style={{ color: meterColor(theme.colors, used), fontSize: 11, fontWeight: "600" }}
           >
-            {Math.round(used)}%
+            {Math.floor(used)}%
           </Text>
         )
       }

@@ -1,6 +1,8 @@
 import { basename, dirname, join } from "node:path";
 import type { Account, ErrorCode, HistoryEntry, SwitchReason } from "../shared/contracts.ts";
+import { priority } from "../shared/priority.ts";
 import { slug } from "../shared/names.ts";
+import { routeOf } from "../shared/routes.ts";
 import { peak, settle } from "../shared/usage.ts";
 import { LoginError, LoginFlow } from "./login.ts";
 import {
@@ -58,6 +60,7 @@ export function cacheFile(home: string): string {
 }
 
 export interface AgentSummary {
+  metadata?: Record<string, unknown> | null;
   id: string;
   provider: string;
   workspaceId?: string | null;
@@ -73,6 +76,7 @@ export interface Failed {
 }
 
 interface ApplyOptions {
+  excluded?: ReadonlySet<string>;
   below?: Thresholds;
   sticky?: boolean | ((scope: string | null) => boolean);
   include?: string;
@@ -98,6 +102,7 @@ export class AccountService {
   #projects: string[] = [];
   // Scope ("" for chats outside workspaces) to its last turn. Unknown scopes count as active since
   // the plugin started, so nothing is moved before its cache could have expired.
+  #recent: Placement | undefined;
   #activity = new Map<string, number>();
   readonly #startedAt = Date.now();
 
@@ -151,7 +156,8 @@ export class AccountService {
     for (const id of new Set(Object.values(scopes))) {
       if (id !== defaultAccount) await this.store.sync(this.store.accountSeat(id), id);
     }
-    return { placement: { default: defaultAccount, scopes }, profiles: await this.store.profiles() };
+    this.#recent = { default: defaultAccount, scopes };
+    return { placement: this.#recent, profiles: await this.store.profiles() };
   }
 
   async list(options: { refresh?: boolean; now?: number } = {}): Promise<{
@@ -228,7 +234,7 @@ export class AccountService {
         account.exhaustedUntil === null &&
         (below === undefined
           ? (peak(account.usage) ?? 0) < 100
-          : account.usage !== null && crossed(account.usage, below) === null),
+          : account.usage !== null && peak(account.usage) !== null && crossed(account.usage, below) === null),
     }));
   }
 
@@ -243,7 +249,9 @@ export class AccountService {
     const current = listing.placement;
     const rules = await this.rules.read();
     const scopes = [...new Set([...Object.keys(current.scopes), ...(options.include ? [options.include] : [])])];
-    const next = plan(scopes, this.#candidates(listing.accounts, options.below), rules, current, options.sticky);
+    const candidates = this.#candidates(listing.accounts, options.below);
+    for (const candidate of candidates) if (options.excluded?.has(candidate.id)) candidate.available = false;
+    const next = plan(scopes, candidates, rules, current, options.sticky);
     const oldDefault = current.default;
     const newDefault = next.default ?? oldDefault;
     const live = new Set(Object.values(current.scopes).filter((id) => id !== oldDefault));
@@ -275,6 +283,7 @@ export class AccountService {
     for (const id of installed) await this.store.adopt(this.store.accountSeat(id), id);
 
     const after: Placement = { default: newDefault, scopes: next.scopes };
+    this.#recent = after;
     await this.#record(reason, current, after);
     return after;
   }
@@ -332,7 +341,14 @@ export class AccountService {
       if (account === undefined) throw new StoreError("unknown-account", `no profile named ${id}`);
       if (account.status === "no-login") throw new StoreError("no-login", `${id} has no stored login`);
       const ids = listing.accounts.map((candidate) => candidate.id);
-      await this.rules.update((rules) => void (rules.order = promote(rules.order, ids, id)));
+      await this.rules.update(
+        (rules) =>
+          void (rules.order = promote(
+            rules.order,
+            [...ids, ...rules.order.filter((entry) => entry.startsWith("@"))],
+            id,
+          )),
+      );
       const after = await this.#apply("manual");
       const placed = after.default === id || Object.values(after.scopes).includes(id);
       return { ok: true, email: account.email, placed };
@@ -342,7 +358,7 @@ export class AccountService {
   }
 
   async reorder(ids: string[]): Promise<void> {
-    await this.rules.update((rules) => void (rules.order = [...new Set(ids)]));
+    await this.rules.update((rules) => void (rules.order = priority(ids, [...ids, ...rules.order])));
     await this.#apply("manual");
   }
 
@@ -438,6 +454,23 @@ export class AccountService {
     });
   }
 
+  // A higher plan can become full while the chat is running on Codex. Resolve
+  // that here too, even when the optional preemptive timer is disabled.
+  async routingLane(workspace: string, refresh: boolean, excluded: ReadonlySet<string>) {
+    return this.#exclusive(async () => {
+      const { accounts, placement } = await this.#listNow({ refresh });
+      const rules = await this.rules.read();
+      const current = placement.scopes[workspace];
+      const eligible = this.#candidates(accounts).filter(
+        (a) => a.ready && a.available && !excluded.has(a.id) && allows(rules, a.id, workspace),
+      );
+      if (current && eligible.some((a) => a.id === current)) return { accounts, current, rules };
+      if (!eligible.length || !placement.default) return { accounts, current: null, rules };
+      const next = await this.#applyNow("priority", { include: workspace, sticky: true, excluded });
+      return { accounts, current: next.scopes[workspace] ?? null, rules };
+    });
+  }
+
   async laneFor(workspace: string | null): Promise<string | null> {
     if (workspace === null) return null;
     return this.#exclusive(async () => {
@@ -486,7 +519,7 @@ export class AccountService {
   async adoptable(agents: AgentSummary[]): Promise<string[]> {
     const { opened, projectOf } = await this.rules.read();
     return agents
-      .filter((agent) => agent.provider === "claude" && agent.archivedAt == null)
+      .filter((agent) => routeOf(agent) === "claude" && agent.archivedAt == null)
       .filter((agent) => agent.workspaceId != null && projectOf[agent.workspaceId] !== undefined)
       .filter((agent) => agent.status === "idle" && (agent.pendingPermissions?.length ?? 0) === 0)
       .filter((agent) => opened[agent.id] === undefined)
@@ -526,14 +559,16 @@ export class AccountService {
   failover(
     scope: string | null,
     sticky: boolean,
-    options: { now?: number; settled?: (current: string | null) => Failed | null } = {},
+    options: { source?: string; now?: number; settled?: (current: string | null) => Failed | null } = {},
   ): Promise<Failed & { before: Placement; after: Placement }> {
     const now = options.now ?? Date.now();
     return this.#exclusive(async () => {
       const on = (placement: Placement) => (scope === null ? undefined : placement.scopes[scope]) ?? placement.default;
       const before = (await this.#current()).placement;
-      const from = on(before);
-      const earlier = options.settled?.(from) ?? null;
+      // The CLI may clear an expired login, or another chat may move this
+      // workspace, while a request is running. Charge the original account.
+      const from = options.source ?? on(before);
+      const earlier = options.source && options.source === on(before) ? null : (options.settled?.(on(before)) ?? null);
       if (earlier !== null) return { ...earlier, before, after: before };
       if (from !== null) await this.markExhausted(from, now);
       const after = await this.#applyNow("limit", { sticky });
@@ -552,8 +587,10 @@ export class AccountService {
   }
 
   /** Notes that a chat is working, so its workspace is not moved while its prompt cache is warm. */
-  async touch(agentId: string, now = Date.now()): Promise<void> {
-    this.#activity.set((await this.rules.read()).opened[agentId] ?? "", now);
+  async touch(agentId: string, now = Date.now()) {
+    const scope = (await this.rules.read()).opened[agentId] ?? "";
+    this.#activity.set(scope, now);
+    return this.#recent?.scopes[scope] ?? this.#recent?.default ?? undefined;
   }
 
   #warm(scope: string | null, now: number): boolean {
@@ -616,6 +653,10 @@ export class AccountService {
         return { ok: false, error: "login-duplicate", detail: twin.id };
       }
       if (dir !== null) this.#fresh.delete(dir);
+      await this.rules.update((rules) => {
+        rules.order = priority(rules.order, [...rules.order, profile.id]);
+      });
+      if ((await this.placement()).default === null) await this.#apply("manual");
       return { ok: true, id: profile.id, email: profile.identity?.email ?? "" };
     } catch (error) {
       if (dir !== null) await this.#discardFresh(dir);

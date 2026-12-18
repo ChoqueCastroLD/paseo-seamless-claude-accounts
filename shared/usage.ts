@@ -33,7 +33,7 @@ export function settle<T extends Reading | null>(usage: T, now: number): T {
 }
 
 // Some plans (Ultra with a verified account) have no 5-hour window: the endpoint answers
-// `five_hour: null` next to a weekly window, and a reading is only kept when one window is present.
+// `five_hour: null` next to a weekly window, or a spend-only response. Only the former proves the absence of a session limit.
 export function noSessionLimit(usage: Reading | null): boolean {
-  return usage !== null && usage.fiveHour === null;
+  return usage !== null && usage.fiveHour === null && usage.week !== null;
 }

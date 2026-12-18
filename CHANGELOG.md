@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Add Claude and Codex subscriptions and API keys from Accounts. Give each login a name
+  and move it up or down in one priority list.
+- Choose a provider and billing source per chat. Use Paseo's handoff to continue with the
+  other provider and recall the previous model when switching back.
+- Opt into automatic handoffs when a limit stops a chat. Resume waiting turns when capacity
+  returns, even after a plugin reload. Automatic use of paid keys requires a separate opt-in.
+- Show Claude extra usage and Codex credit balances. Open Details for spend and reset times.
+
+### Changed
+
+- Require Paseo 0.21.5 or later for the agent lifecycle hooks and provider handoff.
+- Show Seamless Accounts as the display name and keep the existing plugin ID.
+
+### Fixed
+
+- Keep Claude logins for different organizations separate when they share a user identity.
+- Preserve MCP credentials when rotating Claude logins and check ownership after a token renewal.
+
 ## [1.7.0] - 2026-10-31
 
 ### Added

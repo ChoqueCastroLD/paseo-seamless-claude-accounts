@@ -86,8 +86,13 @@ export function useStyles(theme: PluginTheme, compact: boolean) {
       meters: { flexDirection: compact ? ("column" as const) : ("row" as const), gap: compact ? 12 : 16 },
       meter: { flex: compact ? undefined : 1, gap: 5 },
       meterHead: { flexDirection: "row" as const, justifyContent: "space-between" as const, gap: 8 },
-      meterLabel: { color: c.foregroundMuted, fontSize: 13, fontWeight: "500" as const },
-      meterValue: { color: c.foreground, fontSize: 13, fontWeight: "600" as const },
+      meterLabel: { flexShrink: 1, color: c.foregroundMuted, fontSize: 13, fontWeight: "500" as const },
+      meterValue: {
+        fontVariant: ["tabular-nums" as const],
+        color: c.foreground,
+        fontSize: 13,
+        fontWeight: "600" as const,
+      },
       track: { height: 8, borderRadius: 4, backgroundColor: c.surface2, overflow: "hidden" as const },
       bar: { height: 8, borderRadius: 4 },
       input: {

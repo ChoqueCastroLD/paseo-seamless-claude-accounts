@@ -1,12 +1,15 @@
 import { settingsRpc } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginCommandCapabilities, PluginScreenProps } from "@getpaseo/plugin/client";
+import { ChatAccount, DraftAccount } from "./client/route-picker";
+import { accountOf, profileName } from "./shared/priority";
+import { routeOf, routes } from "./shared/routes";
 import { AccountsScreen, SCREEN_ID, SETTINGS_ID } from "./client/screen";
 import { SettingsScreen } from "./client/settings";
 import { AccountsItem } from "./client/sidebar";
 import { SwitchNotice } from "./client/timeline-row";
 import { contributeWorkspaceButtons } from "./client/workspace-accounts";
 import { deviceLanguage, strings, type Strings } from "./client/i18n";
-import { listAccounts, preferences, switchAccount, switchRow, type Account } from "./shared/contracts";
+import { changeRoute, listAccounts, preferences, switchAccount, switchRow, type Account } from "./shared/contracts";
 
 const COMMANDS_REFRESH_MS = 5 * 60_000;
 
@@ -55,6 +58,28 @@ export default function contribute(client: PluginClientContext) {
     Component: SettingsScreen,
   });
   client.addSidebarHeaderItem({ id: SCREEN_ID, title: text.t("sidebar"), Component: AccountsItem });
+  client.addComposerItem({ id: "new-chat-account", Component: DraftAccount });
+  client.addComposerPillItem({ id: "chat-account", title: text.t("chooseBilling"), Component: ChatAccount });
+  client.addSlashCommand({
+    name: "route",
+    context: "agent",
+    description: text.t("routeDescription"),
+    argumentHint: text.t("routeHint"),
+    async onSubmit({ agent, args, rpc }) {
+      const copy = await callbackStrings(rpc);
+      const from = routeOf(agent);
+      if (!from) throw new Error(copy.t("unsupported"));
+      const to = routes.find((route) => route === args.trim().toLowerCase());
+      if (!to) throw new Error(copy.t("routeHint"));
+      const result = await rpc(changeRoute, {
+        agentId: agent.id,
+        from,
+        to,
+        fromProfile: profileName(accountOf(agent) ?? ""),
+      });
+      if (result.status !== "ok") throw new Error(copy.t(result.status));
+    },
+  });
   client.addTimelineRenderer({ ...switchRow, Component: SwitchNotice });
 
   client.addCommandCenterItem({

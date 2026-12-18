@@ -6,16 +6,23 @@ import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   listAccounts,
+  backends,
   preferences,
   reorderAccounts,
   switchAccount,
   type Account,
   type HistoryEntry,
 } from "../shared/contracts";
+import { useBackends } from "./route-picker";
+import { AddDialog, KeyDialog, DeviceDialog } from "./setup";
+import { CodexCard, Order } from "./usage";
+import { accountRoute, configured, priority, profileName, metered } from "../shared/priority";
+import { providerOf, type Provider } from "../shared/routes";
 import { AccountCard } from "./account-card";
 import { useNow } from "./clock";
 import { LoginDialog, RemoveDialog, RenameDialog, WhereDialog } from "./dialogs";
 import { useStrings, type Strings } from "./i18n";
+import { peak } from "../shared/usage";
 import { useStyles, type Styles } from "./styles";
 
 export const ACCOUNTS_QUERY = ["seamless-claude-accounts", "list"] as const;
@@ -24,23 +31,30 @@ export const SCREEN_ID = "accounts";
 export const SETTINGS_ID = "preferences";
 
 type Dialog =
+  | { kind: "add" }
+  | { kind: "codex"; id?: string }
+  | { kind: "key"; provider: Provider; profile?: string; replace: boolean }
   | { kind: "login"; profile: string | null }
   | { kind: "rename"; id: string }
   | { kind: "remove"; id: string }
   | { kind: "where"; account: Account };
 
-function AutoSwitchSummary({ s, text, onPress }: { s: Styles; text: Strings; onPress(): void }) {
+function AutoSwitchSummary({
+  s,
+  text,
+  onPress,
+  promoted,
+}: {
+  promoted: boolean;
+  s: Styles;
+  text: Strings;
+  onPress(): void;
+}) {
   const settings = useSettings(preferences);
   if (settings.status !== "ready") return null;
   const prefs = settings.values;
-  const summary = prefs.autoSwitch
-    ? text.t("autoSummary", {
-        threshold: prefs.preemptive
-          ? text.t("autoThreshold", { session: prefs.sessionThreshold, week: prefs.weekThreshold })
-          : "",
-        resume: prefs.autoContinue ? text.t("autoResume") : text.t("autoNoResume"),
-      })
-    : null;
+  const ordered = prefs.autoContinue && prefs.crossProvider;
+  const summary = ordered ? (prefs.apiFallback ? (promoted ? "paidFirst" : "plansFirst") : "plansOnly") : "claudeOnly";
   return (
     <Pressable
       accessibilityRole="button"
@@ -58,7 +72,7 @@ function AutoSwitchSummary({ s, text, onPress }: { s: Styles; text: Strings; onP
         </Text>
         <Icon name="ChevronRight" size={16} color={s.colors.foregroundMuted} />
       </View>
-      {summary === null ? null : <Text style={s.muted}>{summary}</Text>}
+      {prefs.autoSwitch ? <Text style={summary === "paidFirst" ? s.warning : s.muted}>{text.t(summary)}</Text> : null}
     </Pressable>
   );
 }
@@ -126,6 +140,8 @@ export function AccountsScreen({
   const toast = useToast();
   const client = useQueryClient();
   const list = useRpc(listAccounts);
+  const readBackends = useRpc(backends);
+  const backend = useBackends();
   const switchTo = useRpc(switchAccount);
   const reorder = useRpc(reorderAccounts);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -136,7 +152,12 @@ export function AccountsScreen({
     refetchInterval: POLL_MS,
   });
   const refresh = useMutation({
-    mutationFn: () => list({ refresh: true }),
+    mutationFn: async () => {
+      const [accounts, other] = await Promise.all([list({ refresh: true }), readBackends({ refresh: true })]);
+      client.setQueryData(["seamless-claude-accounts", "backends"], other);
+      void client.invalidateQueries({ queryKey: ["seamless-claude-accounts", "keys"] });
+      return accounts;
+    },
     onSuccess: (data) => client.setQueryData(ACCOUNTS_QUERY, data),
     onError: (error: unknown) => toast.error(text.error("io", String(error))),
   });
@@ -162,7 +183,7 @@ export function AccountsScreen({
           const account = byId.get(id);
           return account === undefined ? [] : [{ ...account, priority: index + 1 }];
         });
-        client.setQueryData(ACCOUNTS_QUERY, { ...previous, accounts });
+        client.setQueryData(ACCOUNTS_QUERY, { ...previous, accounts, order: ids });
       }
       return previous;
     },
@@ -176,7 +197,7 @@ export function AccountsScreen({
   const close = () => setDialog(null);
   const done = () => {
     setDialog(null);
-    void client.invalidateQueries({ queryKey: ACCOUNTS_QUERY });
+    void client.invalidateQueries({ queryKey: ["seamless-claude-accounts"] });
   };
   const accounts = query.data?.accounts ?? [];
   const projects = query.data?.projects ?? [];
@@ -186,12 +207,30 @@ export function AccountsScreen({
     const project = workspaceProject.get(id) ?? id;
     return projectNames.get(project) ?? project;
   };
-  const shift = (account: Account, by: -1 | 1) => {
-    const ids = accounts.map((entry) => entry.id);
-    const from = ids.indexOf(account.id);
+  const connected = backend.data?.connected ?? false;
+  const named = backend.data?.profiles ?? [];
+  const order = priority(query.data?.order ?? [], [
+    ...configured(
+      accounts.map((a) => a.id),
+      connected,
+      backend.data?.keys ?? { claude: false, codex: false },
+    ),
+    ...named.map((p) => p.id),
+  ]);
+  const blocked = new Set(backend.data?.blocked ?? []);
+  for (const account of accounts)
+    if (account.exhaustedUntil || (peak(account.usage) ?? 0) >= 100) blocked.add(account.id);
+  for (const plan of [...named, { id: "@codex", usage: backend.data?.codex }])
+    if (plan.usage?.windows.some((w) => w.summary && w.percent >= 100)) blocked.add(plan.id);
+  const plans = order.filter((id) => !metered(id));
+  const manage = (id: string) =>
+    setDialog({ kind: "key", provider: providerOf(accountRoute(id)), profile: profileName(id), replace: true });
+  const shift = (id: string, by: -1 | 1) => {
+    const ids = [...order];
+    const from = ids.indexOf(id);
     const to = from + by;
     if (from === -1 || to < 0 || to >= ids.length) return;
-    [ids[from], ids[to]] = [ids[to] ?? account.id, account.id];
+    [ids[from], ids[to]] = [ids[to] ?? id, id];
     move.mutate(ids);
   };
 
@@ -200,7 +239,7 @@ export function AccountsScreen({
       <View style={s.header}>
         <View style={s.headerRow}>
           <Text style={s.title} numberOfLines={1}>
-            {text.t("title")}
+            {text.t("orderTitle")}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -216,51 +255,114 @@ export function AccountsScreen({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={text.t("addAccount")}
-            onPress={() => setDialog({ kind: "login", profile: null })}
+            onPress={() => setDialog({ kind: "add" })}
             style={layout.compact ? [s.iconButton, { backgroundColor: s.colors.accent }] : s.primary}
           >
             <Icon name="UserPlus" size={16} color={s.colors.accentForeground} />
             {layout.compact ? null : <Text style={s.primaryText}>{text.t("addAccount")}</Text>}
           </Pressable>
         </View>
-        <Text style={s.muted}>{text.t("intro")}</Text>
-        {accounts.length > 1 ? <Text style={s.muted}>{text.t("orderHint")}</Text> : null}
       </View>
-
-      <AutoSwitchSummary s={s} text={text} onPress={() => openSettings(SETTINGS_ID)} />
+      <AutoSwitchSummary
+        promoted={order.some((id, i) => metered(id) && order.slice(i + 1).some((next) => !metered(next)))}
+        s={s}
+        text={text}
+        onPress={() => openSettings(SETTINGS_ID)}
+      />
 
       {query.isLoading ? <Text style={s.muted}>{text.t("loading")}</Text> : null}
+      {backend.isError ? <Text style={s.warning}>{text.t("codexMissing")}</Text> : null}
       {query.isError ? <Text style={s.danger}>{text.t("loadFailed", { detail: String(query.error) })}</Text> : null}
-      {query.isSuccess && accounts.length === 0 ? <Text style={s.muted}>{text.t("empty")}</Text> : null}
-
-      {accounts.map((account) => (
-        <AccountCard
-          key={account.id}
-          account={account}
-          count={accounts.length}
-          nameOf={nameOf}
-          busy={switching.isPending}
-          now={now}
-          s={s}
-          text={text}
-          actions={{
-            onUse: (target) => switching.mutate(target),
-            onMove: shift,
-            onWhere: (target) => setDialog({ kind: "where", account: target }),
-            onSignIn: (target) => setDialog({ kind: "login", profile: target.id }),
-            onRename: (target) => setDialog({ kind: "rename", id: target.id }),
-            onRemove: (target) => setDialog({ kind: "remove", id: target.id }),
-          }}
-        />
-      ))}
-
+      {query.isSuccess && backend.isSuccess && order.length === 0 ? (
+        <Pressable onPress={() => setDialog({ kind: "add" })} accessibilityRole="button" style={s.card}>
+          <Text style={s.muted}>{text.t("emptySetup")}</Text>
+        </Pressable>
+      ) : null}
+      {order.length ? (
+        <View style={{ gap: 4 }}>
+          <Order
+            ids={order}
+            blocked={blocked}
+            busy={move.isPending || backend.isLoading || query.isLoading}
+            shift={shift}
+            manage={manage}
+            first={(id) => move.mutate([id, ...order.filter((other) => other !== id)])}
+            s={s}
+            text={text}
+          />
+        </View>
+      ) : null}
+      {plans.length ? <Text style={s.sectionTitle}>{text.t("usageTitle")}</Text> : null}
+      {plans.map((id) => {
+        if (accountRoute(id) === "codex") {
+          const slot = named.find((p) => p.id === id);
+          return (
+            <CodexCard
+              key={id}
+              s={s}
+              text={text}
+              now={now}
+              profile={profileName(id)}
+              usage={slot ? slot.usage : backend.data?.codex}
+              stale={slot ? slot.stale : !!backend.data?.stale}
+              login={() => setDialog({ kind: "codex", id })}
+            />
+          );
+        }
+        const account = accounts.find((a) => a.id === id);
+        return !account ? null : (
+          <AccountCard
+            key={account.id}
+            account={{ ...account, priority: order.indexOf(id) + 1 }}
+            count={order.length}
+            nameOf={nameOf}
+            busy={switching.isPending}
+            now={now}
+            s={s}
+            text={text}
+            actions={{
+              onUse: (target) => switching.mutate(target),
+              onMove: (target, by) => shift(target.id, by),
+              onWhere: (target) => setDialog({ kind: "where", account: target }),
+              onSignIn: (target) => setDialog({ kind: "login", profile: target.id }),
+              onRename: (target) => setDialog({ kind: "rename", id: target.id }),
+              onRemove: (target) => setDialog({ kind: "remove", id: target.id }),
+            }}
+          />
+        );
+      })}
       <History entries={query.data?.history ?? []} nameOf={nameOf} now={now} s={s} text={text} />
 
-      {query.data === undefined ? null : (
-        <Text style={s.small} selectable>
-          {query.data.target}
-        </Text>
-      )}
+      {dialog?.kind === "add" ? (
+        <AddDialog
+          s={s}
+          text={text}
+          onClose={close}
+          onPlan={(p) => setDialog(p === "codex" ? { kind: "codex" } : { kind: "login", profile: null })}
+          onKey={(provider) => setDialog({ kind: "key", provider, replace: false })}
+        />
+      ) : null}
+      {dialog?.kind === "key" ? (
+        <KeyDialog
+          s={s}
+          text={text}
+          onClose={close}
+          onDone={done}
+          provider={dialog.provider}
+          profile={dialog.profile}
+          replace={dialog.replace}
+        />
+      ) : null}
+      {dialog?.kind === "codex" ? (
+        <DeviceDialog
+          s={s}
+          text={text}
+          onClose={close}
+          onDone={done}
+          profile={dialog.id ? profileName(dialog.id) : undefined}
+          connected={!!dialog.id}
+        />
+      ) : null}
 
       {dialog?.kind === "login" ? (
         <LoginDialog profile={dialog.profile} onClose={close} onDone={done} s={s} text={text} />

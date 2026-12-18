@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import fsp, { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { parseIdentity, parseLogin, pathsFor, StoreError, writeAtomic } from "../server/store.ts";
@@ -14,6 +15,27 @@ import {
   setLive,
   type Fixture,
 } from "./helpers.ts";
+
+// Runs `run`, calling `after` right after the first file renamed into `path`: another writer, or a
+// crash, landing between the plugin's write and anything it does next.
+async function afterNextWriteTo<T>(path: string, after: () => Promise<void>, run: () => Promise<T>): Promise<T> {
+  const rename = fsp.rename;
+  let fired = false;
+  fsp.rename = (async (from: string, to: string) => {
+    await rename(from, to);
+    if (!fired && to === path) {
+      fired = true;
+      await after();
+    }
+  }) as typeof fsp.rename;
+  syncBuiltinESMExports();
+  try {
+    return await run();
+  } finally {
+    fsp.rename = rename;
+    syncBuiltinESMExports();
+  }
+}
 
 describe("parsing", () => {
   it("reads the OAuth login and ignores everything else", () => {
@@ -49,11 +71,13 @@ describe("parsing", () => {
   it("finds the live login under CLAUDE_CONFIG_DIR when it is set", () => {
     assert.deepEqual(pathsFor("/h"), {
       home: "/h",
+      codex: "/h/.codex",
       live: "/h/.claude",
       liveSettings: "/h/.claude.json",
       data: "/h/.local/share/seamless-claude-accounts",
     });
-    const custom = pathsFor("/h", { CLAUDE_CONFIG_DIR: "/srv/claude" });
+    const custom = pathsFor("/h", { CLAUDE_CONFIG_DIR: "/srv/claude", CODEX_HOME: "/srv/codex" });
+    assert.equal(custom.codex, "/srv/codex");
     assert.equal(custom.live, "/srv/claude");
     assert.equal(custom.liveSettings, "/srv/claude/.claude.json");
   });
@@ -179,6 +203,97 @@ describe("Store", () => {
     await f.store.install("home");
     const live = parseLogin(await readFile(join(f.home, ".claude", ".credentials.json"), "utf8"));
     assert.equal(live?.accessToken, "renewed");
+  });
+
+  it("keeps a config dir's MCP logins and plugin secrets across switches", async () => {
+    await addProfile(f.home, "home", { email: "h@x.io" });
+    await addProfile(f.home, "work", { email: "w@x.io" });
+    await setLive(f.home, { email: "h@x.io" });
+    const file = join(f.home, ".claude", ".credentials.json");
+    const extras = {
+      mcpOAuth: { "kite|1": { accessToken: "mcp-at", refreshToken: "mcp-rt" } },
+      mcpOAuthClientConfig: { "kite|1": { clientSecret: "secret" } },
+      pluginSecrets: { tool: { key: "value" } },
+    };
+    await writeFile(file, JSON.stringify({ ...(await readJson(file)), ...extras }), { mode: 0o600 });
+
+    await f.store.install("work");
+    const onWork = await readJson(file);
+    assert.equal(onWork.claudeAiOauth.accessToken, "at-w@x.io");
+    assert.deepEqual({ ...onWork, claudeAiOauth: undefined }, { ...extras, claudeAiOauth: undefined });
+
+    // An MCP login made while on work stays with the dir when it switches back.
+    onWork.mcpOAuth["zomato|2"] = { accessToken: "z" };
+    await writeFile(file, JSON.stringify(onWork), { mode: 0o600 });
+    await f.store.install("home");
+    const back = await readJson(file);
+    assert.equal(back.claudeAiOauth.accessToken, "at-h@x.io");
+    assert.deepEqual(Object.keys(back.mcpOAuth).sort(), ["kite|1", "zomato|2"]);
+  });
+
+  it("starts an account's own config dir with its login and the live dir's fixed secrets only", async () => {
+    const dir = await addProfile(f.home, "home", { email: "h@x.io" });
+    // A profile saved from a live dir holds that dir's MCP logins: copied on, they would be live twice.
+    const saved = join(dir, ".credentials.json");
+    await writeFile(
+      saved,
+      JSON.stringify({ ...(await readJson(saved)), mcpOAuth: { "kite|1": { refreshToken: "x" } } }),
+    );
+    await setLive(f.home, { email: "w@x.io" });
+    const live = join(f.home, ".claude", ".credentials.json");
+    const fixed = { mcpOAuthClientConfig: { "kite|1": { clientSecret: "s" } }, pluginSecrets: { tool: { key: "v" } } };
+    const liveLogins = { mcpOAuth: { "kite|1": { refreshToken: "live" } }, trustedDeviceToken: "device-w" };
+    await writeFile(live, JSON.stringify({ ...(await readJson(live)), ...fixed, ...liveLogins }));
+    const seat = f.store.accountSeat("home");
+    const file = join(seat.dir, ".credentials.json");
+
+    await f.store.install("home", seat, null);
+    const first = await readJson(file);
+    assert.equal(first.claudeAiOauth.accessToken, "at-h@x.io");
+    assert.equal(first.mcpOAuth, undefined);
+    assert.equal(first.trustedDeviceToken, undefined);
+    assert.deepEqual(first.mcpOAuthClientConfig, fixed.mcpOAuthClientConfig);
+    assert.deepEqual(first.pluginSecrets, fixed.pluginSecrets);
+
+    // What the dir holds itself wins over the seed.
+    const own = { mcpOAuth: { "zomato|2": { accessToken: "own" } }, pluginSecrets: { own: {} } };
+    await writeFile(file, JSON.stringify({ ...first, ...own }));
+    await f.store.install("home", seat, null);
+    const again = await readJson(file);
+    assert.deepEqual(again.mcpOAuth, own.mcpOAuth);
+    assert.deepEqual(again.pluginSecrets, own.pluginSecrets);
+  });
+
+  it("moves the trusted device token with its login, as it belongs to the organization", async () => {
+    const work = await addProfile(f.home, "work", { email: "w@x.io" });
+    const home = await addProfile(f.home, "home", { email: "h@x.io" });
+    await setLive(f.home, { email: "h@x.io" });
+    const live = join(f.home, ".claude", ".credentials.json");
+    for (const [file, device] of [
+      [live, "device-h"],
+      [join(home, ".credentials.json"), "device-h"],
+      [join(work, ".credentials.json"), "device-w"],
+    ]) {
+      await writeFile(file, JSON.stringify({ ...(await readJson(file)), trustedDeviceToken: device }), { mode: 0o600 });
+    }
+    await f.store.install("work");
+    assert.equal((await readJson(live)).trustedDeviceToken, "device-w");
+    await f.store.install("home");
+    assert.equal((await readJson(live)).trustedDeviceToken, "device-h");
+  });
+
+  it("adopts a newer profile login without dropping the dir's other logins", async () => {
+    await addProfile(f.home, "home", { email: "h@x.io", token: "newer", expiresAt: Date.now() + 9_000_000 });
+    const seat = f.store.accountSeat("home");
+    await mkdir(seat.dir, { recursive: true });
+    await writeFile(
+      join(seat.dir, ".credentials.json"),
+      JSON.stringify({ ...JSON.parse(credentials({ email: "h@x.io", token: "older" })), mcpOAuth: { "kite|1": {} } }),
+    );
+    await f.store.adopt(seat, "home");
+    const adopted = await readJson(join(seat.dir, ".credentials.json"));
+    assert.equal(adopted.claudeAiOauth.accessToken, "newer");
+    assert.deepEqual(Object.keys(adopted.mcpOAuth), ["kite|1"]);
   });
 
   it("reports no change when asked for the account already live", async () => {
@@ -324,6 +439,141 @@ describe("Store ownership of the default login", () => {
     assert.equal((await f.store.sync())?.id, "home");
     const home = parseLogin(await readFile(join(f.home, ".claude-home", ".credentials.json"), "utf8"));
     assert.equal(home?.refreshToken, "rt-h-9");
+  });
+
+  // Two organizations of one person: profiles "one" and "two" share the account and the address.
+  const block = (organizationUuid: string) => ({ emailAddress: "p@x.io", accountUuid: "uuid-p", organizationUuid });
+  const twoOrganizations = async () => {
+    for (const id of ["one", "two"]) {
+      const dir = join(f.home, `.claude-${id}`);
+      await mkdir(dir, { recursive: true });
+      const login = { accessToken: `at-${id}`, refreshToken: `rt-${id}`, expiresAt: later() };
+      await writeFile(join(dir, ".credentials.json"), JSON.stringify({ claudeAiOauth: login }));
+      await writeFile(join(dir, ".claude.json"), JSON.stringify({ oauthAccount: block(`org-${id}`) }));
+    }
+  };
+  const live = async (login: { accessToken: string; refreshToken: string }, organization: string) => {
+    await mkdir(join(f.home, ".claude"), { recursive: true });
+    const oauth = { ...login, expiresAt: later() };
+    await writeFile(join(f.home, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: oauth }));
+    await writeFile(join(f.home, ".claude.json"), JSON.stringify({ oauthAccount: block(organization) }));
+  };
+  // A token Anthropic cannot place, as when the profile endpoint is unreachable.
+  const rotated = { accessToken: "unreachable", refreshToken: "rt-rotated" };
+  const savedRefresh = async (id: string) =>
+    parseLogin(await readFile(join(f.home, `.claude-${id}`, ".credentials.json"), "utf8"))?.refreshToken;
+
+  it("does not let the account block alone choose between two organizations of one person", async () => {
+    await twoOrganizations();
+    // A new login nobody has seen here, and settings naming org one.
+    await live(rotated, "org-one");
+    assert.equal(await f.store.sync(), null);
+    assert.equal(await savedRefresh("one"), "rt-one");
+  });
+
+  it("follows the account block between organizations when the last owner here agrees", async () => {
+    await twoOrganizations();
+    await live({ accessToken: "at-one", refreshToken: "rt-one" }, "org-one");
+    assert.equal((await f.store.sync())?.id, "one");
+    // Claude Code renews org one's token while Anthropic cannot be asked.
+    await live(rotated, "org-one");
+    assert.equal((await f.store.sync())?.id, "one");
+    assert.equal(await savedRefresh("one"), "rt-rotated");
+  });
+
+  it("copies nothing when the account block names another organization than the last owner", async () => {
+    await twoOrganizations();
+    await live({ accessToken: "at-two", refreshToken: "rt-two" }, "org-two");
+    assert.equal((await f.store.sync())?.id, "two");
+    // A switch cut short, or a racing settings write, left the settings naming org one.
+    await live(rotated, "org-one");
+    assert.equal(await f.store.sync(), null);
+    assert.equal(await savedRefresh("one"), "rt-one");
+    assert.equal(await savedRefresh("two"), "rt-two");
+  });
+
+  it("corrects settings that name the other organization of the same person", async () => {
+    await twoOrganizations();
+    await live({ accessToken: "at-two", refreshToken: "rt-two" }, "org-one");
+    assert.equal((await f.store.sync())?.id, "two");
+    assert.equal((await readJson(join(f.home, ".claude.json"))).oauthAccount.organizationUuid, "org-two");
+  });
+
+  it("copies nothing after a switch between organizations is cut short", async () => {
+    await twoOrganizations();
+    await live({ accessToken: "at-one", refreshToken: "rt-one" }, "org-one");
+    await f.store.sync();
+    const file = join(f.home, ".claude", ".credentials.json");
+    // The plugin dies right after writing org two's login, before the settings name it.
+    const killed = async () => {
+      throw new Error("killed");
+    };
+    await assert.rejects(
+      afterNextWriteTo(file, killed, () => f.store.install("two")),
+      /killed/,
+    );
+    // Org two's token is renewed while Anthropic cannot be asked.
+    await writeFile(file, JSON.stringify({ claudeAiOauth: { ...rotated, expiresAt: later() } }));
+    assert.equal(await f.store.sync(), null);
+    assert.equal(await savedRefresh("one"), "rt-one");
+  });
+
+  it("keeps a switch when another write lands beside the new login", async () => {
+    await addProfile(f.home, "home", { email: "h@x.io" });
+    await addProfile(f.home, "work", { email: "w@x.io" });
+    await setLive(f.home, { email: "h@x.io" });
+    const file = join(f.home, ".claude", ".credentials.json");
+    // Claude Code saves an MCP login into the file right after the switch wrote it.
+    const mcpLogin = async () => {
+      await writeFile(file, JSON.stringify({ ...(await readJson(file)), mcpOAuth: { "kite|1": {} } }));
+    };
+    const result = await afterNextWriteTo(file, mcpLogin, () => f.store.install("work"));
+    assert.equal(result.changed, true);
+    assert.equal((await readJson(file)).claudeAiOauth.accessToken, "at-w@x.io");
+    assert.equal((await readJson(join(f.home, ".claude.json"))).oauthAccount.emailAddress, "w@x.io");
+  });
+
+  it("puts the old account back when its renewal overwrote the switch", async () => {
+    await addProfile(f.home, "home", { email: "h@x.io" });
+    await addProfile(f.home, "work", { email: "w@x.io" });
+    await setLive(f.home, { email: "h@x.io" });
+    const file = join(f.home, ".claude", ".credentials.json");
+    const renewal = () => writeFile(file, credentials({ email: "h@x.io", token: "at-h-2", refresh: "rt-h-2" }));
+    await assert.rejects(
+      afterNextWriteTo(file, renewal, () => f.store.install("work")),
+      (error: unknown) => error instanceof StoreError && error.code === "invalid-login",
+    );
+    assert.equal((await readJson(join(f.home, ".claude.json"))).oauthAccount.emailAddress, "h@x.io");
+    assert.equal((await f.store.sync())?.id, "home");
+    assert.equal(
+      (await readJson(join(f.home, ".claude-home", ".credentials.json"))).claudeAiOauth.refreshToken,
+      "rt-h-2",
+    );
+  });
+
+  it("keeps a switch when the incoming account renewed its token at once", async () => {
+    await addProfile(f.home, "home", { email: "h@x.io" });
+    await addProfile(f.home, "work", { email: "w@x.io" });
+    await setLive(f.home, { email: "h@x.io" });
+    const file = join(f.home, ".claude", ".credentials.json");
+    // A chat on the switched dir renews work's stored token the moment it reads it.
+    const renewal = () => writeFile(file, credentials({ email: "w@x.io", token: "at-w-2", refresh: "rt-w-2" }));
+    const result = await afterNextWriteTo(file, renewal, () => f.store.install("work"));
+    assert.equal(result.changed, true);
+    assert.equal((await readJson(join(f.home, ".claude.json"))).oauthAccount.emailAddress, "w@x.io");
+    assert.equal((await f.store.sync())?.id, "work");
+  });
+
+  it("forgets the last owner when nobody can tell whose renewal replaced a switch", async () => {
+    await twoOrganizations();
+    await live({ accessToken: "at-one", refreshToken: "rt-one" }, "org-one");
+    await f.store.sync();
+    const file = join(f.home, ".claude", ".credentials.json");
+    const unknown = () => writeFile(file, JSON.stringify({ claudeAiOauth: { ...rotated, expiresAt: later() } }));
+    await assert.rejects(afterNextWriteTo(file, unknown, () => f.store.install("two")));
+    assert.equal(await f.store.sync(), null);
+    assert.equal(await savedRefresh("one"), "rt-one");
+    assert.equal(await savedRefresh("two"), "rt-two");
   });
 
   it("keeps an account signed in by hand while offline as a new profile", async () => {
