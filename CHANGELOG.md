@@ -4,18 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased on the multi-provider branch
+## Unreleased
 
-- Add named Codex logins and multiple keys per provider from Accounts. Keep existing host profiles.
-- Reorder subscriptions and keys in one list. Respect explicit paid priority with a visible billing warning.
-- Continue after consecutive limits and recover waiting turns after a plugin reload.
-- Keep the balance visible and put additional spending and reset figures under Details.
+### Added
 
-- Add monthly extra usage amounts to Claude cards and a native Codex usage card.
-- Choose a provider and billing source per chat. Support private API profiles for both CLIs.
-- Use Paseo's provider handoff, with per-provider model recall and a tool for reading earlier turns.
-- Preserve Claude profile rotation and add opt-in subscription fallback across providers.
-- Require Paseo 0.21.5 and switch to its current agent lifecycle hooks.
+- Add Claude and Codex subscriptions and API keys from Accounts. Give each login a name
+  and move it up or down in one priority list.
+- Choose a provider and billing source per chat. Use Paseo's handoff to continue with the
+  other provider and recall the previous model when switching back.
+- Opt into automatic handoffs when a limit stops a chat. Resume waiting turns when capacity
+  returns, even after a plugin reload. Automatic use of paid keys requires a separate opt-in.
+- Show Claude extra usage and Codex credit balances. Open Details for spend and reset times.
+
+### Changed
+
+- Require Paseo 0.21.5 or later for the agent lifecycle hooks and provider handoff.
+- Show Seamless Accounts as the display name and keep the existing plugin ID.
+
+### Fixed
+
+- Keep Claude logins for different organizations separate when they share a user identity.
+- Preserve MCP credentials when rotating Claude logins and check ownership after a token renewal.
 
 ## [1.7.0] - 2026-10-31
 

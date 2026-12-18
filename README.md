@@ -4,9 +4,7 @@
 
 **Choose Claude Code or Codex, on a subscription or an API key, in the same Paseo chat.**
 
-A trial fork of [Seamless Claude Accounts](https://github.com/ChoqueCastroLD/paseo-seamless-claude-accounts).
-The screenshots below show the original Claude account controls.
-
+[![CI](https://github.com/ChoqueCastroLD/paseo-seamless-claude-accounts/actions/workflows/ci.yml/badge.svg)](https://github.com/ChoqueCastroLD/paseo-seamless-claude-accounts/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Paseo](https://img.shields.io/badge/paseo-%E2%89%A50.21.5-6f42c1)](https://paseo.sh)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS*-lightgrey)](#requirements)
@@ -83,7 +81,22 @@ you and tell the chat to carry on.
 
 ## Screenshots
 
-All accounts and projects shown are sample data.
+### Accounts on mobile
+
+These examples use sample data. The middle screen shows the billing warning that appears
+when automatic key use is enabled and a key comes before a subscription.
+
+<table>
+  <tr>
+    <td width="33%"><img src="assets/phone-add-account.png" alt="Add a Claude or Codex subscription or API key"></td>
+    <td width="33%"><img src="assets/phone-priority.png" alt="Reorder seven accounts with a warning about paid priority"></td>
+    <td width="33%"><img src="assets/phone-manage-key.png" alt="Replace or remove a saved Claude API key"></td>
+  </tr>
+</table>
+
+### Claude subscription controls
+
+The original Claude screens below use sample accounts and projects.
 
 <table>
   <tr>
@@ -120,16 +133,22 @@ All accounts and projects shown are sample data.
 
 ## Installation
 
-On the daemon machine, install this checkout as the daemon user. It shares the original
-plugin ID and settings. Keep a record of your previous source for rollback. Run only one
-copy at a time.
+Install the plugin from the upstream repository on the daemon machine.
 
 ```sh
-git clone --branch multi-provider https://github.com/rounakdatta/paseo-seamless-claude-accounts.git
+paseo plugin add git:ChoqueCastroLD/paseo-seamless-claude-accounts
+```
+
+To install a local checkout instead, run the following commands.
+
+```sh
+git clone https://github.com/ChoqueCastroLD/paseo-seamless-claude-accounts.git
 cd paseo-seamless-claude-accounts
 paseo plugin install "$PWD"
-paseo plugin ls
 ```
+
+Run `paseo plugin ls` to check that the plugin is running. It keeps the
+`seamless-claude-accounts` ID and existing Claude settings.
 
 ## Usage
 
@@ -337,11 +356,15 @@ started with its own `CLAUDE_CONFIG_DIR` is left alone.
 
 ## Security
 
-- Tokens are stored on the daemon machine and sent only to Anthropic, to authenticate its own
-  usage and profile requests. The app receives addresses, plan names and
-  percentages, never credentials. For Claude profile reads the plugin calls `api.anthropic.com`, with each
-  account's own token: `/api/oauth/usage` for the meters, and `/api/oauth/profile` to learn whose a
-  login is when the token in a config dir has changed.
+- Use a trusted Paseo connection. When you add an account, the app passes your API key or
+  Claude authorization code to the daemon, or shows a one-time Codex device code. Stored keys
+  and account tokens stay out of the app. The daemon stores them in private files on disk.
+- The plugin reads Claude usage and profile data from `api.anthropic.com`. It reads the
+  default Codex usage report through Paseo and requests usage for each additional Codex
+  login from `chatgpt.com/backend-api/wham/usage` using that login's own token.
+- Moving a chat across providers shares recent context and gives the destination access to
+  earlier messages and tool results. Automatic handoffs and automatic use of paid keys each
+  require explicit opt-in. Claude project rules only restrict Claude subscriptions.
 - One account's tokens are never written into another account's profile. Whose a login is comes
   from the refresh token last seen there, else from Anthropic, else from the account block in the
   settings; when none can tell, nothing is copied. A login the plugin cannot place is copied to
@@ -350,10 +373,10 @@ started with its own `CLAUDE_CONFIG_DIR` is left alone.
   replaced file never ends up with a looser mode than it had.
 - Writes are atomic and serialized. Profile names are validated on the daemon before they touch
   the file system.
-- **Remove** moves a profile to `~/.local/share/seamless-claude-accounts/trash`. Nothing is
-  deleted. A failed or cancelled sign-in only removes a profile directory it created itself.
-- The plugin never redeems refresh tokens itself. Claude Code renews them; the plugin only copies
-  the result.
+- Removing a Claude subscription moves its profile to
+  `~/.local/share/seamless-claude-accounts/trash`. Removing an API key or a named Codex
+  login deletes the corresponding local credential file. Switch affected chats away first.
+- The CLIs handle token renewal. The plugin saves renewed Claude logins to their profiles.
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability.
 
@@ -380,7 +403,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ```sh
 npm install
-npm run check        # typecheck + tests
+npm run check        # typecheck, lint, formatting and tests
 paseo plugin reload seamless-claude-accounts
 paseo plugin logs seamless-claude-accounts
 ```
@@ -399,7 +422,7 @@ Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## Acknowledgements
 
-The original plugin by [ChoqueCastroLD](https://github.com/ChoqueCastroLD/paseo-seamless-claude-accounts) started as a fork of
+This project started as a fork of
 [kostilal/paseo-claude-accounts](https://github.com/kostilal/paseo-claude-accounts), which
 switches accounts by giving each one its own config directory. That design restarts chats on
 every switch; this plugin was rewritten around config dirs reached through links that can be
