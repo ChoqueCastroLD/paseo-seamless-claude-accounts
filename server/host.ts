@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import type { CodexUsage } from "../shared/contracts.ts";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { Provider } from "../shared/routes.ts";
 
 // Only depend on the host protocol in a shipped plugin. The contract test
@@ -60,6 +61,17 @@ export async function withHost<T>(run: (client: HostClient) => Promise<T>): Prom
   }
 }
 
+// A timer after a plugin reload has no live hook context. Reconnect to this
+// daemon only while a previously stopped turn needs checking.
+export function withPaseo(run: (paseo: PluginHandlerContext["paseo"]) => Promise<void>) {
+  return withHost(async (client) => {
+    const sdk = createRequire(process.argv[1])("@getpaseo/client") as {
+      createPaseoApi(client: HostClient): PluginHandlerContext["paseo"];
+    };
+    await run(sdk.createPaseoApi(client));
+  });
+}
+
 export interface ModelChoice {
   model?: string;
   thinkingOptionId?: string;
@@ -94,6 +106,7 @@ export function codexReading(reports: UsageReportEntry[]): CodexUsage | null {
         : [{ id: w.id, label: w.label, percent: w.usedPct, resetsAt: w.resetsAt ?? null, summary: w.summary === true }],
     ),
     balances: (report.balances ?? []).map((b) => ({
+      id: b.id,
       label: b.label,
       unit: b.unit,
       used: b.used ?? null,

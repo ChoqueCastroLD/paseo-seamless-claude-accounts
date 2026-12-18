@@ -1,6 +1,7 @@
 import { settingsRpc } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginCommandCapabilities, PluginScreenProps } from "@getpaseo/plugin/client";
 import { ChatAccount, DraftAccount } from "./client/route-picker";
+import { accountOf, profileName } from "./shared/priority";
 import { routeOf, routes } from "./shared/routes";
 import { AccountsScreen, SCREEN_ID, SETTINGS_ID } from "./client/screen";
 import { SettingsScreen } from "./client/settings";
@@ -70,7 +71,12 @@ export default function contribute(client: PluginClientContext) {
       if (!from) throw new Error(copy.t("unsupported"));
       const to = routes.find((route) => route === args.trim().toLowerCase());
       if (!to) throw new Error(copy.t("routeHint"));
-      const result = await rpc(changeRoute, { agentId: agent.id, from, to });
+      const result = await rpc(changeRoute, {
+        agentId: agent.id,
+        from,
+        to,
+        fromProfile: profileName(accountOf(agent) ?? ""),
+      });
       if (result.status !== "ok") throw new Error(copy.t(result.status));
     },
   });

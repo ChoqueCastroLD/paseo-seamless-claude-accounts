@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { profileKey, namedId } from "../shared/priority.ts";
 import { ChatSwitcher, handoffPrompt } from "../server/switch.ts";
 import { billingKey, historyKey, routeOf, providerOf, routes, type Route } from "../shared/routes.ts";
 import { localTarget, codexReading, type HostClient } from "../server/host.ts";
@@ -57,10 +58,37 @@ function chat(start: Route = "claude") {
     },
   );
   const move = (to: Route) => change.change({ agentId: agent.id, from: start, to }, paseo);
-  return { agent, queue, calls, ref, paseo, move };
+  return { agent, queue, calls, ref, paseo, move, change };
 }
 
 describe("per-chat billing", () => {
+  for (const route of ["codex", "claude-key", "codex-key"] as const) {
+    it("reloads only this chat for " + route + " A → B and rejects a stale sender", async () => {
+      const { agent, calls, paseo, change } = chat(route);
+      agent.metadata[profileKey] = namedId(route, "alpha");
+      const input = { agentId: "chat", from: route, to: route, fromProfile: "alpha", toProfile: "beta" };
+      assert.equal((await change.change(input, paseo)).status, "ok");
+      assert.equal(agent.metadata[profileKey], namedId(route, "beta"));
+      assert.deepEqual(calls, ["reload"]);
+      assert.equal((await change.change(input, paseo)).status, "changed");
+      assert.equal((await change.change({ ...input, fromProfile: "beta", toProfile: undefined }, paseo)).status, "ok");
+      assert.equal(agent.metadata[profileKey], undefined);
+      assert.deepEqual(calls, ["reload", "reload"]);
+    });
+  }
+  it("restores the original named account when a replacement fails to open", async () => {
+    const { agent, paseo, ref, change } = chat("claude-key");
+    agent.metadata[profileKey] = namedId("claude-key", "first");
+    ref.reload = async () => {
+      throw new Error("failure");
+    };
+    const result = await change.change(
+      { agentId: "chat", from: "claude-key", to: "claude-key", fromProfile: "first", toProfile: "next" },
+      paseo,
+    );
+    assert.equal(result.status, "failed");
+    assert.equal(agent.metadata[profileKey], namedId("claude-key", "first"));
+  });
   for (const from of routes)
     for (const to of routes)
       if (from !== to) {

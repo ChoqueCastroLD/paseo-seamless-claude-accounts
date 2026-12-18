@@ -10,17 +10,35 @@ import { meterColor, type Styles } from "./styles";
 const LOGIN_WARNING_MS = 7 * 24 * 60 * 60_000;
 const STALE_MS = 5 * 60_000;
 
+export function Details({ s, text, open, toggle }: { s: Styles; text: Strings } & { open: boolean; toggle(): void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      onPress={toggle}
+      style={({ pressed }) => [
+        { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 4 },
+        pressed ? s.disabled : null,
+      ]}
+    >
+      <Text style={s.muted}>{text.t(open ? "less" : "details")}</Text>
+      <Icon name={open ? "ChevronUp" : "ChevronDown"} size={16} color={s.colors.foregroundMuted} />
+    </Pressable>
+  );
+}
+
 interface MeterProps {
   label: string;
   reading: { percent: number; resetsAt: string | null } | null;
   // The account has no such window at all, as opposed to no reading of it yet.
   unlimited?: boolean;
+  details?: boolean;
   now: number;
   s: Styles;
   text: Strings;
 }
 
-export function Meter({ label, reading, unlimited = false, now, s, text }: MeterProps) {
+export function Meter({ label, reading, unlimited = false, details = true, now, s, text }: MeterProps) {
   const percent = reading === null ? null : reading.percent;
   const empty = unlimited ? text.t("noLimit") : text.t("noReading");
   return (
@@ -48,14 +66,26 @@ export function Meter({ label, reading, unlimited = false, now, s, text }: Meter
           ]}
         />
       </View>
-      {reading?.resetsAt ? (
+      {reading?.resetsAt && (details || reading.percent >= 100) ? (
         <Text style={s.small}>{text.t("resetsIn", { time: text.relative(reading.resetsAt, now) })}</Text>
       ) : null}
     </View>
   );
 }
 
-export function ExtraMeter({ extra, s, text, now }: { extra: ExtraUsage; s: Styles; text: Strings; now: number }) {
+export function ExtraMeter({
+  extra,
+  s,
+  text,
+  now,
+  details,
+}: {
+  details: boolean;
+  extra: ExtraUsage;
+  s: Styles;
+  text: Strings;
+  now: number;
+}) {
   const { used, limit, left } = creditAmounts(extra);
   const label = text.t("monthlyExtra");
   const amounts = [
@@ -66,6 +96,13 @@ export function ExtraMeter({ extra, s, text, now }: { extra: ExtraUsage; s: Styl
     .filter(Boolean)
     .join(" · ");
   const status = extra.enabled === false ? text.t("disabled") : extra.stopped ? text.t("capReached") : null;
+  if (!details && left !== null)
+    return (
+      <View style={[s.wrapRow, { justifyContent: "space-between" }]}>
+        <Text style={s.meterLabel}>{label}</Text>
+        <Text style={extra.stopped ? s.warning : s.meterValue}>{status ?? text.t("left", { amount: left })}</Text>
+      </View>
+    );
   return (
     <View style={{ gap: 5 }}>
       {extra.percent !== null ? (
@@ -144,6 +181,7 @@ interface AccountCardProps {
 
 export function AccountCard({ account, count, nameOf, busy, now, s, text, actions }: AccountCardProps) {
   const [menu, setMenu] = useState(false);
+  const [details, setDetails] = useState(false);
   const title = account.email || account.name || text.t("unidentified");
   const subtitle = [account.id, account.plan.replace(/^claude_/, ""), account.organization]
     .filter((part) => part !== "")
@@ -166,11 +204,12 @@ export function AccountCard({ account, count, nameOf, busy, now, s, text, action
     ? text.t("scopeAll")
     : text.t("scopeOnly", { projects: names(account.allowed) || "–" });
   const readingAt =
-    account.usage && (account.usage.extra || now - Date.parse(account.usage.fetchedAt) > STALE_MS)
-      ? account.usage.fetchedAt
-      : null;
+    account.usage && (details || now - Date.parse(account.usage.fetchedAt) > STALE_MS) ? account.usage.fetchedAt : null;
 
   const sheet: SheetAction[] = [
+    ...(account.priority > 1 && account.status === "ready" && !busy
+      ? [{ icon: "ArrowLeftRight", label: text.t("useFirst"), run: () => actions.onUse(account) }]
+      : []),
     ...(account.priority > 1
       ? [{ icon: "ArrowUp", label: text.t("moveUp"), run: () => actions.onMove(account, -1) }]
       : []),
@@ -195,20 +234,7 @@ export function AccountCard({ account, count, nameOf, busy, now, s, text, action
       <Text style={s.primaryText}>{text.t("signIn")}</Text>
     </Pressable>
   );
-  const useFirst = (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${text.t("useFirst")} ${title}`}
-      accessibilityState={{ disabled: busy, busy }}
-      disabled={busy}
-      onPress={() => actions.onUse(account)}
-      style={[s.primary, s.compact ? s.fill : null, busy ? s.disabled : null]}
-    >
-      <Icon name="ArrowLeftRight" size={16} color={s.colors.accentForeground} />
-      <Text style={s.primaryText}>{busy ? text.t("switching") : text.t("useFirst")}</Text>
-    </Pressable>
-  );
-  const primary = account.status !== "ready" ? signIn : account.active || account.priority === 1 ? null : useFirst;
+  const primary = account.status !== "ready" ? signIn : null;
 
   const more = (
     <Pressable
@@ -225,18 +251,9 @@ export function AccountCard({ account, count, nameOf, busy, now, s, text, action
   return (
     <View style={[s.card, live ? s.activeCard : null]}>
       <View style={s.row}>
-        <View
-          style={[s.avatar, live ? s.avatarActive : null]}
-          accessible
-          accessibilityLabel={text.t("priorityLabel", { n: account.priority })}
-        >
-          <Text style={[s.avatarText, live ? s.avatarTextActive : null]}>{account.priority}</Text>
-        </View>
         <View style={s.grow}>
           <View style={s.wrapRow}>
-            <Text style={[s.email, { flexShrink: 1 }]} numberOfLines={1}>
-              {title}
-            </Text>
+            <Text style={[s.email, { flexShrink: 1 }]}>{details ? title : "Claude · " + account.id}</Text>
             {badge === null ? null : (
               <View style={s.badge}>
                 <Text style={s.badgeText} numberOfLines={1}>
@@ -245,16 +262,19 @@ export function AccountCard({ account, count, nameOf, busy, now, s, text, action
               </View>
             )}
           </View>
-          <Text style={s.muted} numberOfLines={1}>
-            {subtitle}
-          </Text>
-          <View style={[s.wrapRow, { gap: 4 }]}>
-            <Icon name={account.everywhere ? "Globe" : "FolderLock"} size={12} color={s.colors.foregroundMuted} />
-            <Text style={s.small} numberOfLines={1}>
-              {scope}
-            </Text>
-          </View>
+          {details ? <Text style={s.muted}>{subtitle}</Text> : null}
+          {details || !account.everywhere ? (
+            <View style={[s.wrapRow, { gap: 4 }]}>
+              <Icon name={account.everywhere ? "Globe" : "FolderLock"} size={12} color={s.colors.foregroundMuted} />
+              <Text style={s.small} numberOfLines={1}>
+                {scope}
+              </Text>
+            </View>
+          ) : null}
         </View>
+        {account.status === "ready" ? (
+          <Details s={s} text={text} open={details} toggle={() => setDetails(!details)} />
+        ) : null}
         {s.compact ? null : primary}
         {more}
       </View>
@@ -262,6 +282,7 @@ export function AccountCard({ account, count, nameOf, busy, now, s, text, action
       {account.status === "no-login" ? null : (
         <View style={s.meters}>
           <Meter
+            details={details}
             label={text.t("session")}
             reading={account.usage?.fiveHour ?? null}
             unlimited={noSessionLimit(account.usage)}
@@ -269,22 +290,31 @@ export function AccountCard({ account, count, nameOf, busy, now, s, text, action
             s={s}
             text={text}
           />
-          <Meter label={text.t("week")} reading={account.usage?.week ?? null} now={now} s={s} text={text} />
-          {(account.usage?.models ?? []).map((window) => (
-            <Meter
-              key={window.model}
-              label={text.t("modelWeek", { model: window.model })}
-              reading={window}
-              now={now}
-              s={s}
-              text={text}
-            />
-          ))}
+          <Meter
+            details={details}
+            label={text.t("week")}
+            reading={account.usage?.week ?? null}
+            now={now}
+            s={s}
+            text={text}
+          />
+          {(account.usage?.models ?? [])
+            .filter((w) => details || w.percent >= 100)
+            .map((window) => (
+              <Meter
+                key={window.model}
+                label={text.t("modelWeek", { model: window.model })}
+                reading={window}
+                now={now}
+                s={s}
+                text={text}
+              />
+            ))}
         </View>
       )}
 
       {account.usage?.extra && account.status !== "no-login" ? (
-        <ExtraMeter extra={account.usage.extra} s={s} now={now} text={text} />
+        <ExtraMeter details={details} extra={account.usage.extra} s={s} now={now} text={text} />
       ) : null}
       {account.status === "no-login" ? <Text style={s.warning}>{text.t("statusNoLogin")}</Text> : null}
       {account.status === "relogin" ? <Text style={s.danger}>{text.t("statusRelogin")}</Text> : null}

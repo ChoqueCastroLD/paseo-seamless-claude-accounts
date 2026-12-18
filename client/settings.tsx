@@ -68,6 +68,13 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
             disabled={!values.autoSwitch || !values.autoContinue}
             onValueChange={(crossProvider) => save({ crossProvider })}
           />
+          <SettingsSwitch
+            label={text.t("fallbackLabel")}
+            hint={text.t("fallbackHint")}
+            value={values.apiFallback}
+            disabled={!values.autoSwitch || !values.autoContinue || !values.crossProvider}
+            onValueChange={(apiFallback) => save({ apiFallback })}
+          />
           <SettingsInput
             label={text.t("continuePromptLabel")}
             initialValue={values.continuePrompt}

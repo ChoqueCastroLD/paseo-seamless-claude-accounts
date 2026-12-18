@@ -1,6 +1,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { Change, Result } from "../shared/contracts.ts";
 import { billingKey, historyKey, providerOf, routeOf, type Provider } from "../shared/routes.ts";
+import { accountOf, namedId, profileKey, profileName } from "../shared/priority.ts";
 import { moveChat, type ModelChoice } from "./host.ts";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -9,7 +10,7 @@ type Agent = NonNullable<Awaited<ReturnType<ReturnType<Paseo["agents"]["ref"]>["
 export const handoffPrompt =
   "Continue my unfinished request from the last confirmed step. Check what already ran before acting. If the work is complete, just acknowledge the handoff.";
 
-function busy(agent: Agent) {
+export function busy(agent: Agent) {
   return (
     (agent.status !== "idle" && agent.status !== "error" && agent.status !== "closed") ||
     agent.activeTurn != null ||
@@ -33,11 +34,11 @@ function modelChoice(value: unknown): ModelChoice {
 }
 
 export class ChatSwitcher {
-  readonly #pending = new Set<string>();
-  readonly #checkKey: (provider: Provider) => Promise<boolean>;
+  readonly #pending = new Map<string, Promise<void>>();
+  readonly #checkKey: (provider: Provider, id: string) => Promise<boolean>;
   readonly #move: typeof moveChat;
 
-  constructor(checkKey: (provider: Provider) => Promise<boolean>, move = moveChat) {
+  constructor(checkKey: (provider: Provider, id: string) => Promise<boolean>, move = moveChat) {
     this.#checkKey = checkKey;
     this.#move = move;
   }
@@ -45,27 +46,44 @@ export class ChatSwitcher {
     return this.#pending.has(id);
   }
 
-  async change({ agentId, from, to, prompt }: Change, paseo: Paseo): Promise<Result> {
+  async settled(id: string) {
+    await this.#pending.get(id);
+  }
+  async change({ agentId, from, to, prompt, fromProfile, toProfile }: Change, paseo: Paseo): Promise<Result> {
     if (this.pending(agentId)) return { status: "busy" };
-    this.#pending.add(agentId);
+    let resolve!: () => void;
+    this.#pending.set(
+      agentId,
+      new Promise<void>((done) => {
+        resolve = done;
+      }),
+    );
     try {
       const ref = paseo.agents.ref(agentId);
       const current = async () => (await ref.refresh())?.agent;
       const before = await current();
       if (!before || before.archivedAt || before.id !== agentId || !routeOf(before)) return { status: "unsupported" };
-      if (routeOf(before) !== from) return { status: "changed" };
-      if (from === to) return { status: "ok" };
+      if (routeOf(before) !== from || profileName(accountOf(before) ?? "") !== fromProfile)
+        return { status: "changed" };
+      if (from === to && fromProfile === toProfile) return { status: "ok" };
+      if (to === "claude" && toProfile) return { status: "unsupported" };
       if (busy(before)) return { status: "busy" };
       const provider = providerOf(to);
       const cross = provider !== before.provider;
       const key = to === provider ? null : provider;
-      if (key && !(await this.#checkKey(key))) return { status: "key" };
+      const target = toProfile ? namedId(to, toProfile) : null;
+      if ((key || target) && !(await this.#checkKey(provider, target ?? namedId(to)))) return { status: "key" };
       const previous = before.metadata?.[billingKey] ?? null;
       const history = before.metadata?.[historyKey] ?? null;
       const model = modelKey(before.provider);
-      const patch = { [billingKey]: key, ...(cross && { [historyKey]: true, [model]: { ...modelChoice(before) } }) };
+      const patch = {
+        [billingKey]: key,
+        [profileKey]: target,
+        ...(cross && { [historyKey]: true, [model]: { ...modelChoice(before) } }),
+      };
       const undo = {
         [billingKey]: previous,
+        [profileKey]: before.metadata?.[profileKey] ?? null,
         ...(cross && { [historyKey]: history, [model]: before.metadata?.[model] ?? null }),
       };
       const queued = async () => {
@@ -83,7 +101,8 @@ export class ChatSwitcher {
           !live ||
           live.provider !== before.provider ||
           live.archivedAt ||
-          (live.metadata?.[billingKey] ?? null) !== key
+          (live.metadata?.[billingKey] ?? null) !== key ||
+          (live.metadata?.[profileKey] ?? null) !== target
         )
           throw new Error("Chat changed.");
         if (queueBusy || busy(live)) {
@@ -96,7 +115,8 @@ export class ChatSwitcher {
           if (response === "queued") return { status: "queued" };
         } else {
           const reopened = await ref.reload();
-          if (!reopened || routeOf(reopened.agent) !== to) throw new Error("Reload failed.");
+          if (!reopened || routeOf(reopened.agent) !== to || profileName(accountOf(reopened.agent) ?? "") !== toProfile)
+            throw new Error("Reload failed.");
         }
         return { status: "ok" };
       } catch {
@@ -104,7 +124,11 @@ export class ChatSwitcher {
         // Never send the prompt twice, or restore a different billing mode under it.
         const live = await current();
         if (cross && live?.provider === provider) return { status: "moved" };
-        if (live?.provider === before.provider && (live.metadata?.[billingKey] ?? null) === key)
+        if (
+          live?.provider === before.provider &&
+          (live.metadata?.[billingKey] ?? null) === key &&
+          (live.metadata?.[profileKey] ?? null) === target
+        )
           await ref.setMetadata(undo);
         return { status: "failed" };
       }
@@ -112,6 +136,7 @@ export class ChatSwitcher {
       return { status: "failed" };
     } finally {
       this.#pending.delete(agentId);
+      resolve();
     }
   }
 }

@@ -54,23 +54,23 @@ you and tell the chat to carry on.
 - **Per-chat provider and billing.** Move between Claude Code and Codex with a handoff, or
   change credentials on the same model without sending a message.
 - **Claude subscription rotation.** Open chats on the workspace's plan follow its account
-  link on their next turn. API key chats stay on their chosen key.
-- **Priority order.** Number your accounts. The first one with allowance left is spent first,
-  and when a higher one frees up again the plugin goes back to it.
+  link on their next turn. Each additional Codex login or API key has a separate CLI profile.
+- **One account order.** Stack any mix of Claude plans, Codex logins and keys. Move entries
+  up or down from Accounts. New keys start last. A key moved higher can incur charges earlier.
 - **Accounts per project and per workspace.** Keep a work account for the work project only, or
   pick the accounts of a single workspace from its header. Everything is allowed by default, so
   new and quickly created workspaces just work. Open chats follow every change immediately.
 - **Automatic failover.** When a chat stops with _"You've hit your session limit"_ (or its weekly,
-  Opus, Sonnet or Fable limit), the plugin moves to the account with the most allowance left and
-  resumes every chat that stopped.
+  Opus, Sonnet or Fable limit), the plugin checks the next eligible account in order.
+  Ordered routing retries a waiting chat once capacity returns.
 - **Preemptive thresholds.** Optionally switch before the limit, when the 5-hour window reaches
   one percentage or the 7-day window reaches another, whichever comes first.
 - **Live usage meters.** Each account shows its 5-hour and 7-day usage, the weekly allowance of
   each model that has one (such as Fable), and when each window resets. Plans without a 5-hour
   limit, like Ultra with a verified account, read "no limit" there. The last reading of an idle
   account is kept, so you still see where it stood.
-- **Add accounts without a terminal.** The daemon runs `claude auth login`; you open the link,
-  paste the code, done. Expired sign-ins are renewed the same way.
+- **Add accounts from Paseo.** Name a profile and follow the Claude or Codex sign-in flow.
+  Add, replace and remove API keys from the same screen.
 - **Tokens never go stale.** Claude Code rotates refresh tokens while an account is live. The
   plugin saves them back into that account's profile, so switching back never needs a new login.
 - **No account is ever lost.** A live login without a profile is saved into one before anything
@@ -112,8 +112,8 @@ All accounts and projects shown are sample data.
 - Paseo 0.21.5 with plugins enabled. Cross-provider moves and Codex usage use the daemon’s
   installed client, local credential and loopback TCP listener. This adapter depends on the
   host version.
-- The CLI for each provider you want to use. Sign in normally for a plan. The plugin uses
-  one native Codex login and supports multiple Claude subscription profiles.
+- The CLI for each provider you want to use. Existing host sign-ins are discovered automatically.
+  Each added Codex subscription uses a private file-based home.
 - Linux or macOS with file-based credentials. The profile switcher cannot manage macOS
   Keychain logins. Use the standard Anthropic and OpenAI providers for key mode.
 - Node.js 22.18 or later for the key helper and tests.
@@ -136,16 +136,16 @@ paseo plugin ls
 Open **Accounts** from the sidebar or command center. The workspace header and
 `/account` manage Claude subscription profiles.
 
-| Action                        | Where                                                                         |
-| ----------------------------- | ----------------------------------------------------------------------------- |
-| Switch account                | **Use first** on a card, `⌘K` → _Use: you@example.com_, or `/account work`    |
-| Add an account                | **Add account**, name the profile, open the link, paste the code              |
-| Renew an expired sign-in      | **Sign in again** on the card                                                 |
-| Change the priority order     | **⋯** on a card → **Move up** / **Move down**                                 |
-| Limit an account to projects  | **⋯** on a card → **Where to use it…**                                        |
-| Choose a workspace's accounts | **Claude accounts** in the workspace header (the workspace menu on phones)    |
-| Rename or remove a profile    | **⋯** on a card                                                               |
-| Configure automatic switching | **Settings → Plugins → Seamless Accounts**, or the summary card on the screen |
+| Action                        | Where                                                                            |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| Switch account                | **Use first** on a card, `⌘K` → _Use: you@example.com_, or `/account work`       |
+| Add an account                | **Add account**, select the provider and billing source, then follow the prompts |
+| Renew an expired sign-in      | **Sign in again** on the card                                                    |
+| Change the priority order     | **Account order** → up or down arrows. Longer lists have a move-to-top button.   |
+| Limit an account to projects  | **⋯** on a card → **Where to use it…**                                           |
+| Choose a workspace's accounts | **Claude accounts** in the workspace header (the workspace menu on phones)       |
+| Rename or remove a profile    | **⋯** on a card                                                                  |
+| Configure automatic switching | **Settings → Plugins → Seamless Accounts**, or the summary card on the screen    |
 
 `/account` without an argument reports the active account. The argument matches a profile name
 or the start of an email address.
@@ -185,29 +185,16 @@ and provider caches do not transfer. Check the timeline before retrying a failed
 
 ## Add an API key
 
-In a private terminal on the daemon machine, run either command from this checkout
-and paste the key at the hidden prompt. You can also pipe one key from a secret manager
-on standard input. Never paste keys in chat or supply them as command arguments.
+In **Accounts → Add account**, choose Claude or Codex under API keys. Enter a
+short name and paste the secret into the masked field. Select **Save**. The provider
+checks the key on first use. Tap a key in the list to replace it or remove it. Switch
+any chats using a key away from it before removing it. Reopen sessions to pick up
+a replaced key. The optional terminal helper still manages the original unnamed keys.
 
-```sh
-node scripts/add-key.ts claude
-node scripts/add-key.ts codex
-```
-
-For a new chat, select a model and open the composer's sliders menu. Check
-**Bill this chat to the Claude API key** or the Codex equivalent before sending
-your first message. The checkbox appears when the provider has a configured key.
-
-Refresh **Accounts**. _Configured_ means a valid-looking private file is present.
-The provider checks the key on the first request. API usage is separately billed.
-A key is never chosen by automatic failover. Use the plugin's picker for billing
-changes. The native model picker manages the provider and can reuse an existing
-billing preference when you return.
-
-Run the helper again to rotate a key and reopen any sessions using it. To remove a key,
-switch those chats to their plans first, then remove only `keys/claude/api-key` or
-`keys/codex/auth.json` under `~/.local/share/seamless-claude-accounts`. The profile
-directories also contain links to your original sessions. Leave their contents intact.
+For subscriptions, use **Add account** and choose a provider. Claude gives you a
+link and a code to paste back. For Codex, copy the device code and open the sign-in
+page. The form closes after approval. **Details** on a Codex card lets you reconnect
+that specific login or remove an added account. Host sign-in stays separate.
 
 ## Usage and credits
 
@@ -216,13 +203,13 @@ when reported. Arithmetic uses the integer amounts and decimal precision supplie
 the API. A missing cap stays unknown. Extra usage and model allowances are independent
 of the five-hour and weekly thresholds. The reading time tells you how old the numbers are.
 
-The Codex card reads the native Paseo usage report, including plan windows, individual
-spend limit and credits where available. With multiple Codex reports, it avoids guessing
-which login to display. API key charges belong to the provider's billing dashboard.
+The host Codex card uses Paseo's native report. Added accounts read the same usage fields
+with their own login. Cards show the remaining balance. Select **Details** for resets,
+spend caps and amounts used. Display rounding leaves the underlying numbers unchanged. API key charges belong to the provider's billing dashboard.
 
 ## Priority and projects
 
-Claude subscriptions are numbered. Every workspace uses the first account in the list that it may use and that
+Each Claude workspace uses the first account in the list that it may use and that
 still has allowance left; when that account runs out its workspaces move to the next one, and when
 an earlier account frees up they move back. **Use first** on a card puts that account at the top.
 The order starts with the account already in use, so installing the plugin changes nothing.
@@ -269,16 +256,30 @@ So the plugin only switches a busy chat when it must:
 
 ## Automatic switching
 
-**Continue on the other subscription** is off by default. Enabling it permits history
-sharing across providers on a confirmed limit in a foreground workspace. It requires
-both automatic switching and resume to be enabled, a recent reading with capacity on the
-destination, and an idle chat. Claude tries other eligible Claude profiles first.
-The settings below govern Claude subscription rotation.
+In Accounts, tap the auto-switch summary. Enable automatic switching, resume and
+**Use account order across providers** to follow the mixed list. Enable **Include paid keys in
+account order** to allow metered charges. Both additional switches start off on a new install.
+
+New interactive drafts have a **Use account order** choice. Manual choices override it for
+that draft. Existing chats keep their current provider and billing until you switch or a limit
+is reached. On a confirmed limit, the plugin tries eligible accounts from the top, skipping
+blocked logins. A higher key can be billed before a plan. The plugin avoids promoting a lower
+key past a subscription with unknown usage. Claude workspace restrictions apply to Claude
+subscriptions. Provider handoffs share history, so only enable them for work that can be shared.
+
+A handoff sends one continuation. A second limit on a new destination can advance again.
+A chat waiting for capacity is checked every minute and after a new login or key. To stop a
+pending retry, send a new message, change accounts or turn off resume. Reopening the plugin
+rechecks the last turn, queue and chat status before resuming. An automatic key selection
+remains in effect for that conversation until another switch. Switch back manually to stop
+metered billing on the next turn.
+
+The following settings govern Claude subscription rotation.
 
 | Setting                             | Default         | Effect                                                                                                                            |
 | ----------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | Switch when a chat hits its limit   | On              | Moves that chat's project to the next account in priority order. Accounts that hit a limit are skipped until their window resets. |
-| Resume the chats that stopped       | On              | Sends the resume prompt to each chat that stopped at the limit, at most once every 3 minutes per chat.                            |
+| Resume the chats that stopped       | On              | Sends the resume prompt to each chat that stopped at the limit, once per failed turn in ordered mode.                             |
 | Resume prompt                       | `continue`      | The message sent to resume a chat.                                                                                                |
 | Switch before the limit             | Off             | Checks the active account on a timer.                                                                                             |
 | 5-hour window threshold             | 90%             | Switches when the session window reaches this. _Only at the limit_ turns it off.                                                  |
@@ -288,8 +289,8 @@ The settings below govern Claude subscription rotation.
 | Language                            | Device language | English or Spanish.                                                                                                               |
 
 A preemptive switch only lands on an account that is below both thresholds, so two accounts
-never trade places on every check. When every account is used up, the chat gets a note saying
-when the first one frees up, and nothing is sent.
+never trade places on every check. If no account is ready, the plugin posts a notice.
+Automatic waiting and retries require ordered routing in a foreground workspace.
 
 Limit detection reads the notice Claude Code prints in place of an answer. It only matches a
 short message that ends the turn, so a reply that merely talks about limits never triggers it.

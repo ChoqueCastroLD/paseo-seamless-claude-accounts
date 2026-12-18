@@ -3,21 +3,22 @@ import {
   useComposer,
   type PluginComposerItemProps,
   useRpc,
+  useSettings,
   type PluginComposerPillItemProps,
   type PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
 import { ComposerPill } from "@getpaseo/plugin/client/ui";
-import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { Pressable, Text, View, ScrollView } from "react-native";
-import { backends, keyStatus, changeRoute, type CodexUsage } from "../shared/contracts";
-import { billingKey, providerOf, providers, routeOf, routes, type Route } from "../shared/routes";
+import { useEffect, useState } from "react";
+import { Pressable, Text, ScrollView } from "react-native";
+import { backends, keyStatus, changeRoute, preferences } from "../shared/contracts";
+import { accountOf, accountRoute, profileKey, profileName, codexPlan, metered } from "../shared/priority";
+import { billingKey, providerOf, priorityKey, routeOf, type Route } from "../shared/routes";
 import { type Strings, useStrings } from "./i18n";
-import { useStyles, type Styles } from "./styles";
-import { Meter } from "./account-card";
+import { useStyles } from "./styles";
 
-function useBackends() {
+export function useBackends() {
   const read = useRpc(backends);
   return useQuery({
     queryKey: ["seamless-claude-accounts", "backends"],
@@ -57,13 +58,40 @@ function DraftToggle({ theme, layout }: PluginComposerItemProps) {
   });
   const s = useStyles(theme, layout.compact);
   const [saving, setSaving] = useState(false);
+  const settings = useSettings(preferences);
+  const auto =
+    settings.status === "ready" &&
+    settings.values.autoSwitch &&
+    settings.values.autoContinue &&
+    settings.values.crossProvider;
+  const ordered = auto && metadata[priorityKey] !== false && !metadata[billingKey] && !metadata[profileKey];
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (ordered && metadata[priorityKey] === undefined) {
+      void composer.setMetadata({ [priorityKey]: true }).catch(() => undefined);
+    }
+  }, [ordered, composer, metadata]);
   if (provider !== "claude" && provider !== "codex") return null;
-  const enabled = metadata[billingKey] === provider;
-  if (!enabled && !keys.data?.[provider]) return null;
-  async function toggle() {
+  const current = ordered ? "auto" : (accountOf({ provider, metadata }) ?? "claude");
+  const options = [
+    ...new Set([
+      ...(auto ? ["auto"] : []),
+      provider === "claude" ? "claude" : codexPlan,
+      ...(keys.data?.ids ?? []).filter((id) => providerOf(accountRoute(id)) === provider),
+      current,
+    ]),
+  ];
+  if (options.length === 1) return null;
+  const title = (id: string) => (id === "auto" ? text.t("draftPriority") : accountLabel(id, text));
+  async function choose(id: string) {
     setSaving(true);
     try {
-      await composer.setMetadata({ [billingKey]: enabled ? null : provider });
+      await composer.setMetadata({
+        [priorityKey]: id === "auto",
+        [billingKey]: metered(id) ? provider : null,
+        [profileKey]: profileName(id) ? id : null,
+      });
+      setOpen(false);
     } catch {
       toast.error(text.t("failed"));
     } finally {
@@ -71,32 +99,59 @@ function DraftToggle({ theme, layout }: PluginComposerItemProps) {
     }
   }
   return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityLabel={text.t("useApi", { name: name(provider) })}
-      accessibilityState={{ checked: enabled, disabled: saving }}
-      disabled={saving}
-      onPress={() => void toggle()}
-      style={[s.wrapRow, { minHeight: layout.compact ? 44 : 32 }]}
-    >
-      <Icon
-        name={enabled ? "SquareCheckBig" : "Square"}
-        size={16}
-        color={enabled ? s.colors.accent : s.colors.foregroundMuted}
-      />
-      <Text style={s.muted}>{text.t("useApi", { name: name(provider) })}</Text>
-    </Pressable>
+    <>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setOpen(true)}
+        style={[s.wrapRow, { minHeight: layout.compact ? 44 : 32 }]}
+      >
+        <Icon name="ArrowLeftRight" size={15} color={s.colors.foregroundMuted} />
+        <Text style={s.muted}>{title(current)}</Text>
+        <Icon name="ChevronDown" size={14} color={s.colors.foregroundMuted} />
+      </Pressable>
+      {open ? (
+        <Modal title={text.t("chooseBilling")} open onOpenChange={setOpen}>
+          <Modal.Content>
+            {options.map((id) => (
+              <Pressable
+                key={id}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: id === current }}
+                disabled={saving}
+                onPress={() => void choose(id)}
+                style={[s.row, { minHeight: 44 }]}
+              >
+                <Icon
+                  name={id === current ? "CircleDot" : "Circle"}
+                  size={18}
+                  color={id === current ? s.colors.accent : s.colors.foregroundMuted}
+                />
+                <Text style={[s.body, s.fill]}>{title(id)}</Text>
+              </Pressable>
+            ))}
+            {options.some(metered) ? <Text style={s.muted}>{text.t("paid")}</Text> : null}
+          </Modal.Content>
+        </Modal>
+      ) : null}
+    </>
   );
 }
-
+function accountLabel(id: string, text: Strings) {
+  const profile = profileName(id);
+  return label(accountRoute(id), text) + (profile ? " · " + profile : "");
+}
 export function ChatAccount({ agentId, openPopover }: PluginComposerPillItemProps) {
   const route = useAgent(agentId, routeOf);
+  const account = useAgent(agentId, accountOf);
+  const profile = profileName(account ?? "");
   const text = useStrings();
   if (!route) return null;
   return (
     <ComposerPill
       icon="ArrowLeftRight"
-      label={name(route) + " · " + (route === providerOf(route) ? text.t("plan") : "API")}
+      label={
+        name(route) + " · " + (route === providerOf(route) ? text.t("plan") : "API") + (profile ? " · " + profile : "")
+      }
       title={text.t("chooseBilling")}
       onPress={() => openPopover(Picker)}
     />
@@ -112,21 +167,28 @@ function Picker({ theme, layout, agentId, close, openScreen }: PluginComposerPil
   const query = useQuery({ queryKey: ["seamless-claude-accounts", "keys"], queryFn: () => keys({}) });
   const change = useRpc(changeRoute);
   const toast = useToast();
-  const [selected, setSelected] = useState<Route | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   if (!current) return <Text style={s.muted}>{text.t("unsupported")}</Text>;
   const from = current;
-  const cross = selected !== null && providerOf(selected) !== providerOf(from);
+  const currentId = (agent && accountOf(agent)) || "claude";
+  const ids = [...new Set(["claude", ...(query.data?.ids ?? []), currentId])];
+  const cross = selected !== null && providerOf(accountRoute(selected)) !== providerOf(from);
   const busy =
     agent?.status === "running" ||
     agent?.status === "initializing" ||
     agent?.attentionReason === "permission" ||
     !!agent?.backgroundWork.count;
-  const ready = (route: Route) => route === providerOf(route) || query.data?.[providerOf(route)] === true;
-  async function apply(to: Route) {
+  async function apply(id: string) {
     setSaving(true);
     try {
-      const { status } = await change({ agentId, from, to });
+      const { status } = await change({
+        agentId,
+        from,
+        to: accountRoute(id),
+        fromProfile: profileName(currentId),
+        toProfile: profileName(id),
+      });
       if (status === "ok") close();
       else toast.error(text.t(status));
     } catch {
@@ -138,9 +200,9 @@ function Picker({ theme, layout, agentId, close, openScreen }: PluginComposerPil
   return (
     <ScrollView contentContainerStyle={{ padding: 14, gap: 10 }} style={{ maxHeight: layout.compact ? 480 : 440 }}>
       {!layout.compact && <Text style={s.body}>{text.t("chooseBilling")}</Text>}
-      {routes.map((route) => {
-        const chosen = (selected ?? from) === route;
-        const disabled = saving || !ready(route);
+      {ids.map((route) => {
+        const chosen = (selected ?? currentId) === route;
+        const disabled = saving;
         return (
           <Pressable
             key={route}
@@ -155,24 +217,20 @@ function Picker({ theme, layout, agentId, close, openScreen }: PluginComposerPil
               size={18}
               color={chosen ? s.colors.accent : s.colors.foregroundMuted}
             />
-            <Text style={[s.body, s.fill]}>{label(route, text)}</Text>
-            {route === from ? (
-              <Text style={s.small}>{text.t("active")}</Text>
-            ) : !ready(route) && query.data ? (
-              <Text style={s.small}>{text.t("missing")}</Text>
-            ) : null}
+            <Text style={[s.body, s.fill]}>{accountLabel(route, text)}</Text>
+            {route === currentId ? <Text style={s.small}>{text.t("active")}</Text> : null}
           </Pressable>
         );
       })}
       {busy ? (
         <Text style={s.warning}>{text.t("busy")}</Text>
-      ) : selected && selected !== from ? (
+      ) : selected && selected !== currentId ? (
         <>
           <Text style={s.muted}>{text.t(cross ? "crossHint" : "reloadHint")}</Text>
-          {selected !== providerOf(selected) ? <Text style={s.muted}>{text.t("paid")}</Text> : null}
+          {metered(selected) ? <Text style={s.muted}>{text.t("paid")}</Text> : null}
           <Pressable
             accessibilityRole="button"
-            disabled={saving || !ready(selected)}
+            disabled={saving || !ids.includes(selected)}
             style={[s.primary, saving ? s.disabled : null]}
             onPress={() => void apply(selected)}
           >
@@ -192,80 +250,5 @@ function Picker({ theme, layout, agentId, close, openScreen }: PluginComposerPil
         <Text style={s.secondaryText}>{text.t("usageKeys")}</Text>
       </Pressable>
     </ScrollView>
-  );
-}
-
-function balanceText(b: CodexUsage["balances"][number], text: Strings) {
-  const format = (n: number) => (b.unit === "usd" ? "$" + n : b.unit === "credits" ? String(n) : n + " " + b.unit);
-  return [
-    b.used !== null && text.t("spent", { amount: format(b.used) }),
-    b.limit !== null && text.t("cap", { amount: format(b.limit) }),
-    b.remaining !== null && text.t("left", { amount: format(b.remaining) }),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-export function MoreAccounts({ s, text, now }: { s: Styles; text: Strings; now: number }) {
-  const query = useBackends();
-  const usage = query.data?.codex;
-  const [help, setHelp] = useState(false);
-  return (
-    <>
-      <View style={s.card}>
-        <Text style={s.email}>Codex{usage?.plan ? " · " + usage.plan : ""}</Text>
-        {!usage ? (
-          <Text style={s.muted}>{text.t(query.isLoading ? "loading" : "codexMissing")}</Text>
-        ) : (
-          <>
-            <View style={[s.meters, { flexWrap: "wrap" }]}>
-              {usage.windows.map((window, i) => (
-                <View key={i} style={{ minWidth: 130, flexGrow: 1 }}>
-                  <Meter label={window.label} reading={window} now={now} s={s} text={text} />
-                </View>
-              ))}
-            </View>
-            {usage.balances.map((b, i) => (
-              <View key={i} style={{ gap: 4 }}>
-                <Text style={s.meterLabel}>{b.label}</Text>
-                <Text style={s.muted}>{balanceText(b, text)}</Text>
-              </View>
-            ))}
-            <Text style={query.data?.stale ? s.warning : s.small}>
-              {text.t("readingAge", { time: text.relative(usage.fetchedAt, now) })}
-            </Text>
-          </>
-        )}
-      </View>
-      <View style={s.card}>
-        <Text style={s.email}>{text.t("apiKeys")}</Text>
-        {providers.map((p) => (
-          <View key={p} style={s.row}>
-            <Text style={[s.body, s.fill]}>{name(p)}</Text>
-            <Text style={s.muted}>{query.data ? text.t(query.data.keys[p] ? "configured" : "missing") : "… "}</Text>
-          </View>
-        ))}
-        <Text style={s.muted}>{text.t("paid")}</Text>
-        <Pressable
-          style={s.secondary}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: help }}
-          onPress={() => setHelp(!help)}
-        >
-          <Text style={s.secondaryText}>{text.t("addKey")}</Text>
-        </Pressable>
-        {help ? (
-          <>
-            <Text style={s.muted}>{text.t("addKeyHint")}</Text>
-            <Text selectable style={s.body}>
-              node scripts/add-key.ts claude
-            </Text>
-            <Text selectable style={s.body}>
-              node scripts/add-key.ts codex
-            </Text>
-          </>
-        ) : null}
-      </View>
-    </>
   );
 }

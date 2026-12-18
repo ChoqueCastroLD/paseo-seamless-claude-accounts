@@ -34,7 +34,7 @@ interface ButtonProps {
   icon?: string;
 }
 
-function Button({ label, onPress, s, kind = "primary", disabled = false, icon }: ButtonProps) {
+export function Button({ label, onPress, s, kind = "primary", disabled = false, icon }: ButtonProps) {
   const style = kind === "primary" ? s.primary : kind === "danger" ? s.dangerButton : s.secondary;
   const textStyle = kind === "secondary" ? s.secondaryText : s.primaryText;
   const color = kind === "secondary" ? s.colors.foreground : s.colors.accentForeground;

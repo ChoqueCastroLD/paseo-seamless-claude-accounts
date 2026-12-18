@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, readlink, symlink } from "node:fs/promises";
+import { unlink, lstat, mkdir, readFile, readlink, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { writeAtomic, type StorePaths } from "./store.ts";
 import type { Provider } from "../shared/routes.ts";
@@ -26,10 +26,19 @@ async function privateDirectory(path: string) {
   );
 }
 
+export function validKey(provider: Provider, input: string) {
+  const key = input.trim();
+  return key.length <= 4096 && valid(key) && (provider === "claude") === key.startsWith("sk-ant-");
+}
+
+export async function removeKey(paths: StorePaths, provider: Provider) {
+  if (!(await hasKey(paths, provider))) throw new Error("Key unavailable.");
+  await unlink(join(directory(paths, provider), file(provider)));
+}
+
 export async function saveKey(paths: StorePaths, provider: Provider, input: string) {
   const key = input.trim();
-  if (!valid(key) || (provider === "claude") !== key.startsWith("sk-ant-"))
-    throw new Error("Check the provider and key format.");
+  if (!validKey(provider, key)) throw new Error("Check the provider and key format.");
   const dir = directory(paths, provider);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   if (!(await privateDirectory(dir))) throw new Error("The key directory must be private (0700).");
@@ -95,39 +104,7 @@ export async function keyEnvironment(
 ): Promise<Record<string, string>> {
   if (!(await hasKey(paths, provider))) throw new Error("Missing or insecure API key. Check Accounts.");
   const dir = directory(paths, provider);
-  if (provider === "codex") {
-    const base = paths.codex;
-    if (env.CODEX_HOME && env.CODEX_HOME !== base) throw new Error("Conflicting Codex profile.");
-    if (env.CODEX_API_KEY || env.OPENAI_API_KEY || env.CODEX_ACCESS_TOKEN || env.OPENAI_BASE_URL)
-      throw new Error("Conflicting Codex authentication settings.");
-    await mkdir(join(base, "sessions"), { recursive: true, mode: 0o700 });
-    await linkShared(base, dir, [
-      "sessions",
-      "archived_sessions",
-      "skills",
-      "rules",
-      "hooks.json",
-      "plugins",
-      "AGENTS.md",
-      "prompts",
-    ]);
-    const config = await readFile(join(base, "config.toml"), "utf8").catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return "";
-      throw error;
-    });
-    const store = /^\s*cli_auth_credentials_store\s*=\s*["']file["'][ \t]*(?:#.*)?$/m;
-    if (
-      /^\s*["']?(?:model_provider|openai_base_url|forced_login_method|cli_auth_credentials_store)["']?\s*=/m.test(
-        config.replace(store, ""),
-      )
-    )
-      throw new Error("Codex API profiles require the default OpenAI provider and file authentication.");
-    await writeAtomic(
-      join(dir, "config.toml"),
-      store.test(config) ? config : 'cli_auth_credentials_store = "file"\n' + config,
-    );
-    return { CODEX_HOME: dir };
-  }
+  if (provider === "codex") return codexEnvironment(paths, dir, env);
   const credentials = await settings(join(dir, ".credentials.json"));
   if (credentials.claudeAiOauth) throw new Error("Unexpected subscription in the Claude API key profile.");
   const user = await settings(join(paths.live, "settings.json"));
@@ -157,4 +134,38 @@ export async function keyEnvironment(
   const path = join(dir, file(provider)).replaceAll("'", "'\\''");
   await writeAtomic(join(dir, "settings.json"), JSON.stringify({ ...user, apiKeyHelper: "/bin/cat '" + path + "'" }));
   return { CLAUDE_CONFIG_DIR: dir };
+}
+
+export async function codexEnvironment(paths: StorePaths, dir: string, env: Record<string, string | undefined>) {
+  const base = paths.codex;
+  if (env.CODEX_HOME && env.CODEX_HOME !== base) throw new Error("Conflicting Codex profile.");
+  if (env.CODEX_API_KEY || env.OPENAI_API_KEY || env.CODEX_ACCESS_TOKEN || env.OPENAI_BASE_URL)
+    throw new Error("Conflicting Codex authentication settings.");
+  await mkdir(join(base, "sessions"), { recursive: true, mode: 0o700 });
+  await linkShared(base, dir, [
+    "sessions",
+    "archived_sessions",
+    "skills",
+    "rules",
+    "hooks.json",
+    "plugins",
+    "AGENTS.md",
+    "prompts",
+  ]);
+  const config = await readFile(join(base, "config.toml"), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const store = /^\s*cli_auth_credentials_store\s*=\s*["']file["'][ \t]*(?:#.*)?$/m;
+  if (
+    /^\s*["']?(?:model_provider|openai_base_url|forced_login_method|cli_auth_credentials_store)["']?\s*=/m.test(
+      config.replace(store, ""),
+    )
+  )
+    throw new Error("Codex API profiles require the default OpenAI provider and file authentication.");
+  await writeAtomic(
+    join(dir, "config.toml"),
+    store.test(config) ? config : 'cli_auth_credentials_store = "file"\n' + config,
+  );
+  return { CODEX_HOME: dir };
 }

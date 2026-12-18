@@ -1,25 +1,33 @@
 # Seamless Accounts
 
-Choose **Claude · Plan** or **Codex · Plan** above the message box to change the provider
-or billing for this chat. You can also type `/route claude`, `/route codex`,
-`/route claude-key` or `/route codex-key`. Wait for the chat and queue to finish first.
+## Account order
 
-Changing billing reopens the same session without sending a prompt. Changing providers
-sends a continuation request and recent history to the new provider. The agent can read
-earlier messages and tool results from the same chat. The plugin remembers each provider's
-last model and reasoning setting. Cross-provider failover requires explicit opt-in and
-only targets subscriptions.
+Open **Accounts → Add account**. Choose a Claude or Codex subscription or API key.
+Give it a short name. Use the browser sign-in flow for a plan or paste a key in the
+masked field. Repeat for each account. Tap a key to manage it. A Codex card's
+**Details** lets you reconnect that login or remove an added subscription.
 
-## API keys and usage
+The arrows change priority immediately. New keys start last. A key above a plan
+can be billed first. In the auto-switch settings, enable resume and **Use account
+order across providers**. Turn on **Include paid keys in account order** to allow
+separately metered usage. Both choices are off on a fresh installation.
 
-Run `node scripts/add-key.ts claude` or `node scripts/add-key.ts codex` in a private
-terminal in the plugin checkout on your daemon. Enter your key at the hidden prompt.
-Refresh **Accounts** to verify local setup. In a new chat you can select the key from
-the model controls before sending your first message. Using a key incurs separate charges.
+New interactive chats can follow this list or use a manual selection. In a chat,
+use the account button above the message box. Changing credentials reopens that
+session. A provider change shares recent history with the new provider, which
+can read previous messages and tool results, and sends a continuation. A chat
+can remember a different model and reasoning setting for each provider.
 
-The Claude cards include monthly extra usage, cap and remaining amount when available.
-The Codex card uses Paseo's native report for plan windows and credit balances.
-For API charges, see the provider's billing dashboard.
+On confirmed limits, automatic routing tries eligible accounts in list order.
+A waiting chat is checked every minute, including after a plugin reload.
+A new message, manual switch, held queue or archived chat stops the retry.
+Existing chats stay on their selected billing source until another switch.
+
+## Usage
+
+Select **Details** for each subscription's reset times and spend breakdown.
+Claude reports monthly extra usage when available. Codex shows spend limits and
+remaining credits for each login. Check the provider's dashboard for API charges.
 
 ## Claude subscription profiles
 
@@ -36,50 +44,24 @@ Before any login is replaced, it is saved back into its own profile, including a
 Code renewed while it was in use, so switching back never needs a new sign-in. A live login with
 no profile gets one automatically.
 
-## Priority, projects and workspaces
+## Projects and workspaces
 
-Accounts are numbered. Each workspace uses the first account it may use that has allowance left,
-moves to the next when it runs out, and moves back when an earlier one frees up. Every account is
-allowed everywhere by default. An account can be limited to selected projects from its card, and a
-single workspace can pick its own accounts from the **Claude accounts** button in its header. New
-workspaces follow their project, so quick creation and agents that create workspaces need nothing
-extra. Every change reaches open chats at once, without restarting them: each workspace's chats
-read their config dir through a link that the plugin repoints.
+Use a Claude card's menu to limit a subscription to certain projects. The **Claude
+accounts** workspace control narrows those choices for one workspace. These rules
+apply to Claude subscription profiles. Only allow mixed routing for work that can
+be shared with all configured destinations.
 
-## Setup
+## Requirements
 
-Requires Paseo 0.21.5 with local TCP access and your chosen CLIs on the daemon.
-Sign in normally for subscription access. On macOS it works only when Claude Code keeps its login in the credential file
-rather than the Keychain. Existing `~/.claude-*` profiles are found automatically. To add an
-account, use **Add account** on the plugin screen: the daemon runs `claude auth login`, you open
-the link it gives and paste the code back.
-
-## What you get
-
-- A screen with each account's 5-hour and 7-day usage, per-model weekly allowances such as Fable,
-  reset times and sign-in status, plus rename, remove and sign in again. Plans without a 5-hour
-  limit show "no limit" there.
-- A sidebar row with the active account and how full it is.
-- Command Center entries for every account and `/account <name>` in the composer.
-- Priority order, per-project accounts from each account's menu, and per-workspace accounts from
-  the workspace header.
-- Automatic switching when a chat hits its limit, with an optional resume prompt sent to the
-  chats that stopped. A note in each chat records what happened.
-- Optional switching before the limit, at a percentage of the 5-hour window or of the 7-day
-  window, whichever is reached first.
-- English and Spanish.
+Paseo 0.21.5 needs local TCP access and the selected CLIs on the daemon.
+Use file-based credentials. Existing Claude profiles and host logins are detected.
 
 ## Data and permissions
 
-Claude OAuth usage and profile requests go to Anthropic. The app receives account labels,
-usage and key availability. Each CLI uses an isolated profile for API billing, stored under
-`~/.local/share/seamless-claude-accounts/keys` and linked to its existing transcripts.
-The plugin uses the host's local credential for native Codex usage and provider switching.
-The plugin reads and writes `~/.claude/.credentials.json`, `~/.claude.json`, the `~/.claude-*`
-profiles and its own directory `~/.local/share/seamless-claude-accounts`, all with owner-only
-permissions. Usage, and whose a login is when its token changes, are read from
-`api.anthropic.com` with each account's own token. Removed profiles are moved to
-`~/.local/share/seamless-claude-accounts/trash`, never deleted.
-
-Claude chats opened before the plugin was installed have no workspace link. Each one is reopened
-once, the first time it is idle, so Paseo resumes the same conversation through its link.
+Use a trusted Paseo connection for account setup. The plugin stores credentials
+in private files under the daemon user's home, including the original CLI homes
+and `~/.local/share/seamless-claude-accounts`. The host reads Claude usage from
+Anthropic, the default Codex usage report from Paseo and added Codex usage from
+ChatGPT. Account names, usage and status go to the app. Waiting turns are saved
+as identifiers with their cooldowns. Any process running as the daemon user can
+read the files. Only install trusted plugins and tools.

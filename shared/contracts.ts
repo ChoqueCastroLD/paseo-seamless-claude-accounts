@@ -1,4 +1,5 @@
-import { routes } from "./routes.ts";
+import { PROFILE_NAME } from "./names.ts";
+import { providers, routes } from "./routes.ts";
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
@@ -88,6 +89,7 @@ export const listAccounts = defineRpc({
   output: z.object({
     accounts: z.array(accountSchema),
     target: z.string(),
+    order: z.array(z.string()).default([]),
     history: z.array(historyEntrySchema),
     projects: z.array(z.object({ id: z.string(), name: z.string() })),
     workspaces: z.array(z.object({ id: z.string(), name: z.string(), projectId: z.string() })),
@@ -112,6 +114,7 @@ const codexSchema = z.object({
   ),
   balances: z.array(
     z.object({
+      id: z.string().optional(),
       label: z.string(),
       unit: z.string(),
       used: z.number().nullable(),
@@ -122,10 +125,11 @@ const codexSchema = z.object({
 });
 export type CodexUsage = z.infer<typeof codexSchema>;
 
+const profile = z.string().regex(PROFILE_NAME);
 export const keyStatus = defineRpc({
   name: "seamless-claude.keys",
   input: z.object({}),
-  output: z.object({ claude: z.boolean(), codex: z.boolean() }),
+  output: z.object({ claude: z.boolean(), codex: z.boolean(), ids: z.array(z.string()).default([]) }),
 });
 
 export const backends = defineRpc({
@@ -134,15 +138,49 @@ export const backends = defineRpc({
   output: z.object({
     keys: z.object({ claude: z.boolean(), codex: z.boolean() }),
     codex: codexSchema.nullable(),
+    connected: z.boolean().default(false),
+    blocked: z.array(z.string()).default([]),
+    profiles: z.array(z.object({ id: z.string(), usage: codexSchema.nullable(), stale: z.boolean() })).default([]),
     stale: z.boolean(),
   }),
 });
 
+export const editKey = defineRpc({
+  name: "seamless-claude.key-edit",
+  input: z.object({
+    provider: z.enum(providers),
+    profile: profile.optional(),
+    value: z.string().nullable(),
+    replace: z.boolean(),
+  }),
+  output: z.object({ status: z.enum(["saved", "removed", "invalid", "changed", "in-use", "failed"]) }),
+});
+
+export const codexLogin = defineRpc({
+  name: "seamless-claude.codex-login",
+  input: z.discriminatedUnion("action", [
+    z.object({ action: z.literal("start"), profile: profile.optional(), replace: z.boolean().optional() }),
+    z.object({ action: z.literal("poll"), session: z.string() }),
+    z.object({ action: z.literal("cancel"), session: z.string() }),
+  ]),
+  output: z.discriminatedUnion("status", [
+    z.object({ status: z.literal("code"), session: z.string(), code: z.string() }),
+    z.object({ status: z.enum(["pending", "connected", "failed", "expired", "busy", "cancelled"]) }),
+  ]),
+});
+
+export const removeCodex = defineRpc({
+  name: "seamless-claude.codex-remove",
+  input: z.object({ profile }),
+  output: z.object({ status: z.enum(["removed", "in-use", "failed"]) }),
+});
 export const changeRoute = defineRpc({
   name: "seamless-claude.route",
   input: z.object({
     agentId: z.string().min(1),
     from: z.enum(routes),
+    fromProfile: profile.optional(),
+    toProfile: profile.optional(),
     to: z.enum(routes),
     prompt: z.string().trim().min(1).max(4000).optional(),
   }),
@@ -230,6 +268,7 @@ export const preferences = defineSettings({
   version: 1,
   schema: z.object({
     crossProvider: z.boolean().default(false),
+    apiFallback: z.boolean().default(false),
     autoSwitch: z.boolean().default(true),
     autoContinue: z.boolean().default(true),
     continuePrompt: z.string().min(1).max(500).default("continue"),
@@ -251,6 +290,7 @@ export const switchRow = {
     to: z.string().nullable(),
     reason: switchReason,
     nextReset: z.string().nullable(),
+    waiting: z.boolean().optional(),
   }),
 } as const;
 export type SwitchRow = z.infer<typeof switchRow.schema>;
